@@ -10,6 +10,7 @@ import type { RecoveryState } from '../../core/predictions/recovery';
 import type { Category } from '../../core/predictions/client';
 import { CATEGORIES } from '../../core/predictions/client';
 import { formatAmount, shortAddress } from '../../core/format';
+import { floorTo } from '../../core/predictions/router';
 import { api } from '../lib/api';
 import { navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
@@ -638,7 +639,7 @@ export function HyperliquidDepositSheet({
             <button
               type="button"
               disabled={!(max >= HYPERLIQUID_MIN_DEPOSIT)}
-              onClick={() => setAmount(String(Math.floor(max * 100) / 100))}
+              onClick={() => setAmount(String(floorTo(max, 0.01)))}
             >
               Max
             </button>
@@ -930,7 +931,7 @@ function WithdrawSheet({
                 type="button"
                 onClick={() => {
                   setAll(false);
-                  setAmount((Math.floor(max * f * 100) / 100).toString());
+                  setAmount(String(floorTo(max * f, 0.01)));
                 }}
               >
                 {f * 100}%
@@ -940,7 +941,7 @@ function WithdrawSheet({
               type="button"
               onClick={() => {
                 setAll(true);
-                setAmount((Math.floor(max * 100) / 100).toString());
+                setAmount(String(floorTo(max, 0.01)));
               }}
             >
               Max
@@ -986,7 +987,7 @@ function WithdrawSheet({
             }
           }}
         >
-          {amt > 0 ? `Withdraw ${usd(all ? Math.floor(max * 100) / 100 : amt)}` : 'Withdraw'}
+          {amt > 0 ? `Withdraw ${usd(all ? floorTo(max, 0.01) : amt)}` : 'Withdraw'}
         </Button>
       </div>
     </Sheet>

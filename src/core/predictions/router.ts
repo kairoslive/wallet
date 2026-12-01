@@ -18,6 +18,33 @@ export const MIN_BUY: Record<Venue, number> = { polymarket: 1, predictfun: 0.9, 
 /** Share increments each venue trades in. */
 export const SHARE_STEP: Record<Venue, number> = { polymarket: 0.01, predictfun: 0.01, hyperliquid: 1 };
 
+/** Floors to a step, ignoring float noise just under it (0.29 × 100 is 28.999…). */
+export const floorTo = (n: number, step: number) => Number((Math.floor(n / step + 1e-9) * step).toFixed(6));
+
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+
+/**
+ * Share lot for an immediate (FOK/FAK) Polymarket buy capped at `price`: the CLOB spends whole
+ * cents, so only share counts whose cost at the cap is whole cents fill as signed. Kairos refuses
+ * anything else ("a FAK buy at 0.949 … fills in steps of 10 shares"). 0.95 → 0.2, 0.949 → 10.
+ * Mirrors order_execution's `immediate_buy_share_step`.
+ */
+export function immediateBuyLot(price: number): number {
+  const micros = Math.round(price * 1e6);
+  if (!(micros > 0)) return 0;
+  return 1e6 / gcd(micros, 1e6) / 100;
+}
+
+/** Largest share count at or under `shares` that an immediate Polymarket buy at `price` fills exactly. */
+export function immediateBuyShares(price: number, shares: number): number {
+  const lot = immediateBuyLot(price);
+  return lot > 0 ? floorTo(shares, lot) : 0;
+}
+
+/** The lot a venue's immediate buy at `price` trades in. */
+export const buyLot = (venue: Venue, price: number) =>
+  venue === 'polymarket' ? Math.max(SHARE_STEP.polymarket, immediateBuyLot(price)) : SHARE_STEP[venue];
+
 export interface RouteVenue {
   venue: Venue;
   /** Wallet market key (see venues.ts). */
@@ -99,8 +126,9 @@ const payPerShare = (fee: FeeModel | undefined, p: number) => (fee?.kind === 'cu
 /** Shares delivered per share bought at p. */
 const keepPerShare = (fee: FeeModel | undefined, p: number) => (fee?.kind === 'min' ? 1 - feePerShare(fee, p) / p : 1);
 
-const floorTo = (n: number, step: number) => Math.floor(n / step + 1e-9) * step;
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+/** Snaps to the tick without float noise (0.9490000000000001 would reach the venue as is). */
+const onTick = (p: number, tick: number) => Number((Math.round(p / tick) * tick).toFixed(6));
 
 /** Hyperliquid prices carry at most 5 decimals; a level it can't name can't be ordered. */
 const orderable = (venue: Venue, p: number) => venue !== 'hyperliquid' || Math.abs(p * 1e5 - Math.round(p * 1e5)) < 1e-6;
@@ -147,7 +175,13 @@ export function planBuy(venues: RouteVenue[], budget: number, opts: PlanOptions 
     // Drop the smallest offender and replan: its share of the budget moves to the other venues.
     if (tooSmall.length) {
       const worst = tooSmall.sort((a, b) => a.cost - b.cost)[0];
-      skipped.push({ venue: worst.venue, reason: `Its share is under the ${MIN_BUY[worst.venue]} minimum` });
+      skipped.push({
+        venue: worst.venue,
+        reason:
+          worst.shares > 0
+            ? `Its share is under the ${MIN_BUY[worst.venue]} minimum`
+            : `Its share is under the smallest lot it can buy at ${Math.round(worst.limitPrice * 1000) / 10}¢`,
+      });
       pool = pool.filter((v) => v.venue !== worst.venue);
       continue;
     }
@@ -193,13 +227,24 @@ function walk(venues: RouteVenue[], budget: number, maxSlippage: number, quote: 
     let limitPrice = marketLimitPrice('buy', { worstPrice: a.worst }, a.best, v.tick, maxSlippage);
     // Headroom is per venue, but the slippage band is from the best offer anywhere: never past it.
     while (limitPrice - v.tick >= a.worst - 1e-9 && allInPrice(v.fee, limitPrice) > cap) {
-      limitPrice = Math.round((limitPrice - v.tick) / v.tick) * v.tick;
+      limitPrice = onTick(limitPrice - v.tick, v.tick);
+    }
+    const sharesAt = (p: number) => {
+      let s = Math.min(a.shares, available / limitPay(v, p));
+      // The venue checks its balance against size × limit, not the expected average.
+      if (!quote) s = Math.min(s, Number(v.balance) / limitPay(v, p));
+      return floorTo(s, buyLot(v.venue, p));
+    };
+    let shares = sharesAt(limitPrice);
+    if (v.venue === 'polymarket') {
+      // The lot depends on the limit (0.949 buys in 10s, 0.948 in 2.5s), so take the limit, at or
+      // above the worst planned level, that places the most shares; on a tie keep the headroom.
+      for (let p = onTick(limitPrice - v.tick, v.tick); p >= a.worst - 1e-9; p = onTick(p - v.tick, v.tick)) {
+        const s = sharesAt(p);
+        if (s > shares + 1e-9) [shares, limitPrice] = [s, p];
+      }
     }
     const heldPerShare = limitPay(v, limitPrice);
-    let shares = Math.min(a.shares, available / heldPerShare);
-    // The venue checks its balance against size × limit, not the expected average.
-    if (!quote) shares = Math.min(shares, Number(v.balance) / limitPay(v, limitPrice));
-    shares = floorTo(shares, SHARE_STEP[v.venue]);
     if (shares <= 0) {
       legs.push({ ...emptyLeg(v), limitPrice, allInLimit: allInPrice(v.fee, limitPrice) });
       continue;

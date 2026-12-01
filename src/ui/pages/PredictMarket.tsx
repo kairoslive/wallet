@@ -1,7 +1,7 @@
 import { PositionTools } from '../components/PositionTools';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { liquidityNotices, marketLimitPrice, walkBook, type LiquidityNotice } from '../../core/predictions/orderbook';
-import { planBuy, routeBounds, type RoutePlan, type RouteVenue } from '../../core/predictions/router';
+import { buyLot, floorTo, planBuy, routeBounds, type RoutePlan, type RouteVenue } from '../../core/predictions/router';
 import {
   needsPolymarketReconnect,
   PredictionOrderError,
@@ -543,7 +543,7 @@ function TradePanel({
     setOutcome(sellRequest.outcome);
     const s = sides.find((x) => x.name === sellRequest.outcome);
     const h = s ? heldOn(s, holdings).reduce((a, x) => a + x.shares, 0) : 0;
-    setAmount(h > 0 ? String(Math.floor(h * 100) / 100) : '');
+    setAmount(h > 0 ? String(floorTo(h, 0.01)) : '');
     const input = document.getElementById('trade-amount');
     input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     input?.focus({ preventScroll: true });
@@ -595,11 +595,11 @@ function TradePanel({
     )) {
       if (left <= 1e-9 || !v.book?.bids.length) continue;
       const step = v.venue === 'hyperliquid' ? 1 : 0.01;
-      const take = Math.floor(Math.min(shares, left) / step + 1e-9) * step;
+      const take = floorTo(Math.min(shares, left), step);
       const fill = take > 0 ? walkBook(v.book, 'sell', take, MAX_SLIPPAGE) : undefined;
       if (!fill) continue;
       const limit = marketLimitPrice('sell', fill, v.book.bids[0].price, v.tick, MAX_SLIPPAGE);
-      const sold = Math.floor(fill.shares / step + 1e-9) * step;
+      const sold = floorTo(fill.shares, step);
       legs.push({ v, shares: sold, avg: fill.avgPrice, limit, proceeds: sold * fill.avgPrice });
       left -= sold;
     }
@@ -608,15 +608,13 @@ function TradePanel({
   const heldTotal = sideData ? heldOn(sideData, holdings).reduce((a, x) => a + x.shares, 0) : 0;
 
   // ---- limit: on the opened market
-  const limitPrice = Number(priceCents) / 100;
+  // 94.9 / 100 is 0.9490000000000001: the venue must get the tick price itself.
+  const limitPrice = Number((Number(priceCents) / 100).toFixed(6));
   const primaryHeld = primary ? (holdings?.[primary.key]?.[primary.outcome] ?? 0) : 0;
-  const limitShares =
-    side === 'buy'
-      ? limitPrice > 0
-        ? Math.floor(amt / limitPrice / (market.venue === 'hyperliquid' ? 1 : 0.01) + 1e-9) *
-          (market.venue === 'hyperliquid' ? 1 : 0.01)
-        : 0
-      : amt;
+  // A fill-now Polymarket buy spends whole cents, so it buys in lots that depend on the price.
+  const limitLot =
+    tif === 'GTC' || tif === 'GTD' ? (market.venue === 'hyperliquid' ? 1 : 0.01) : buyLot(market.venue, limitPrice);
+  const limitShares = side === 'buy' ? (limitPrice > 0 ? floorTo(amt / limitPrice, limitLot) : 0) : amt;
   const primaryBalance = Number(primaryVs?.balance ?? 0) + perpsUsdc(primaryVs);
 
   const notices = useMemo(
@@ -637,6 +635,8 @@ function TradePanel({
     else if (priceCents && Math.abs(limitPrice / market.tickSize - Math.round(limitPrice / market.tickSize)) > 1e-6)
       problem = `Price must be in steps of ${market.tickSize * 100}¢`;
     else if (side === 'buy' && amt > primaryBalance) problem = `More than you can spend on this market (${usd(primaryBalance)})`;
+    else if (side === 'buy' && amt > 0 && limitPrice > 0 && !(limitShares > 0))
+      problem = `At ${cents(limitPrice)} this order fills in lots of ${fmtShares(limitLot)} shares (${usd(limitLot * limitPrice)}). Spend more, or choose "Cancelled".`;
     else if (side === 'sell' && amt > primaryHeld + 1e-9)
       problem =
         primaryHeld > 0 ? `You can sell up to ${fmtShares(primaryHeld)} at a limit here` : `You don't hold ${outcome} here`;
@@ -790,7 +790,7 @@ function TradePanel({
             <button
               type="button"
               disabled={!((kind === 'market' ? buyingPower : primaryBalance) > 0)}
-              onClick={() => setAmount(String(Math.floor((kind === 'market' ? buyingPower : primaryBalance) * 100) / 100))}
+              onClick={() => setAmount(String(floorTo(kind === 'market' ? buyingPower : primaryBalance, 0.01)))}
             >
               Max
             </button>
@@ -799,7 +799,7 @@ function TradePanel({
           heldTotal > 0 && (
             <div className="quick-amounts">
               {[0.25, 0.5, 1].map((f) => (
-                <button key={f} type="button" onClick={() => setAmount(String(Math.floor(heldTotal * f * 100) / 100))}>
+                <button key={f} type="button" onClick={() => setAmount(String(floorTo(heldTotal * f, 0.01)))}>
                   {f === 1 ? 'Max' : `${f * 100}%`}
                 </button>
               ))}
