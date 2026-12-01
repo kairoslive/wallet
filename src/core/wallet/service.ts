@@ -145,7 +145,7 @@ import {
   type ComboTradeInput,
 } from '../predictions/combos';
 import { getCatalogEvent, getMatchedMarket, listCatalog, type CatalogQuery } from '../predictions/discover';
-import { feePerShare } from '../predictions/router';
+import { buyLot, feePerShare, floorTo } from '../predictions/router';
 import {
   classifyLegError,
   routedOrderUnavailable,
@@ -2937,7 +2937,7 @@ export class WalletService {
       type: 'routedOrder',
       market: orderRef(primary),
       outcome: canonical && sideOf ? (sideOf === 'yes' ? 'Yes' : 'No') : primaryToken.outcome,
-      size: String(Math.floor(req.shares * 100) / 100),
+      size: String(floorTo(req.shares, 0.01)),
       maxPrice: String(Math.min(1, Math.ceil(req.maxPrice * 1_000_000) / 1_000_000)),
       slippageCents: req.slippageCents,
       timeInForce: 'FAK',
@@ -3072,15 +3072,15 @@ export class WalletService {
         continue;
       }
       // What an earlier venue didn't fill moves here, as far as this leg's budget allows at its limit.
-      const step = venue === 'hyperliquid' ? 1 : 0.01;
-      const extra = i > 0 && !walletOnly ? Math.floor(carry / step) * step : 0;
-      const size = Number((l.size + extra).toFixed(6));
+      // Whole lots only: a Polymarket buy off its lot at this limit is refused outright.
+      const lot = buyLot(venue, l.price);
+      const size = i > 0 && !walletOnly ? floorTo(l.size + carry, lot) : l.size;
       try {
         const r = await this.placeOrder(accountId, l.market, {
           marketId: l.key,
           outcome: l.token.outcome,
           side: 'buy',
-          price: String(l.price),
+          price: String(Number(l.price.toFixed(6))),
           size: String(size),
           timeInForce: 'FAK',
         });

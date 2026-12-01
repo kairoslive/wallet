@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { allInPrice, bestPrices, feePerShare, planBuy, routeBounds, type RouteVenue } from '../../src/core/predictions/router';
+import {
+  allInPrice,
+  bestPrices,
+  buyLot,
+  feePerShare,
+  floorTo,
+  immediateBuyLot,
+  immediateBuyShares,
+  planBuy,
+  routeBounds,
+  type RouteVenue,
+} from '../../src/core/predictions/router';
 import { toLink, lookupLinks } from '../../src/core/predictions/links';
 import { groupSearchHits } from '../../src/core/predictions/search';
 import {
@@ -208,6 +219,59 @@ describe('planBuy', () => {
     const b = routeBounds(plan);
     expect(b.maxPrice).toBeGreaterThanOrEqual(Math.max(...plan.legs.map((l) => l.limitPrice)));
     expect(b.maxSpend).toBeGreaterThanOrEqual(plan.legs.reduce((s, l) => s + l.shares * l.limitPrice, 0));
+  });
+
+  it('sizes Polymarket legs on the whole-cent lot of their limit', () => {
+    // $5 at 0.947 on a 0.001 tick: the old plan sent 5.26 at 0.949 (lot 10) and Kairos refused it.
+    const plan = planBuy([venue({ venue: 'polymarket', tick: 0.001, asks: [{ price: 0.947, size: 100 }] })], 5);
+    expect(plan.legs).toHaveLength(1);
+    expect(plan.legs[0]).toMatchObject({ limitPrice: 0.948, shares: 5 });
+    for (const venues of [books(), [books()[0]]]) {
+      for (const budget of [3, 5, 7.77, 20, 123.45]) {
+        for (const l of planBuy(venues, budget).legs.filter((x) => x.venue === 'polymarket' && x.shares > 0)) {
+          const cents = l.shares * l.limitPrice * 100;
+          expect(Math.abs(cents - Math.round(cents)), `${l.shares} at ${l.limitPrice}`).toBeLessThan(1e-6);
+          expect(l.limitPrice).toBeGreaterThanOrEqual(l.worstPrice);
+          expect(String(l.limitPrice)).toMatch(/^0\.\d{1,6}$/);
+        }
+      }
+    }
+  });
+
+  it('skips a Polymarket leg smaller than one lot', () => {
+    // 0.947–0.949 buy in lots of 10, 2.5 and 10 shares; $2 buys about 2.1.
+    const plan = planBuy([venue({ venue: 'polymarket', tick: 0.001, asks: [{ price: 0.947, size: 100 }] })], 2);
+    expect(plan.legs).toEqual([]);
+    expect(plan.skipped[0].reason).toMatch(/smallest lot/);
+  });
+});
+
+describe('share lots', () => {
+  it('matches order_execution immediate_buy_share_step', () => {
+    for (const [price, size, shares, step] of [
+      [0.279, 5, 0, 10],
+      [0.279, 12, 10, 10],
+      [0.28, 5, 5, 0.25],
+      [0.64, 7.81, 7.75, 0.25],
+      [0.5, 5.01, 5, 0.02],
+      [0.125, 5, 4.96, 0.08],
+      [0.949, 5.26, 0, 10],
+      [0.95, 5.26, 5.2, 0.2],
+      [0.0001, 5, 0, 100],
+    ]) {
+      expect(immediateBuyLot(price), String(price)).toBe(step);
+      expect(immediateBuyShares(price, size), `${size} at ${price}`).toBe(shares);
+    }
+    expect(buyLot('polymarket', 0.29)).toBe(1);
+    expect(buyLot('predictfun', 0.949)).toBe(0.01);
+    expect(buyLot('hyperliquid', 0.949)).toBe(1);
+  });
+
+  it('floors without float noise', () => {
+    expect(floorTo(0.29, 0.01)).toBe(0.29);
+    expect(floorTo(0.57, 0.01)).toBe(0.57);
+    expect(floorTo(5.269, 0.01)).toBe(5.26);
+    expect(floorTo(12.9, 1)).toBe(12);
   });
 });
 
