@@ -75,9 +75,9 @@ export const WALLET_METHODS = [
   'predictionFundedBuyStatus',
   'predictionActivity',
   'predictionFees',
-  'predictionPrepareFee',
-  'predictionSettleFee',
-  'predictionFeeStatus',
+  'predictionFeeOpen',
+  'predictionFeePay',
+  'predictionFeeSettlement',
   'predictionHoldings',
   'predictionSetup',
   'predictionReconnectPolymarket',
@@ -94,7 +94,9 @@ export const WALLET_METHODS = [
   'depositWithCrypto',
   'depositWithCard',
   'depositStatus',
-  'predictionOrder',
+  'predictionQuoteOrder',
+  'predictionConfirmOrder',
+  'predictionDiscardOrder',
   'predictionCancel',
   'hyperliquidBalances',
   'hyperliquidDeposit',
@@ -125,7 +127,9 @@ export interface BackgroundApi {
 export type Message =
   { kind: 'wallet'; method: WalletMethod; args: unknown[] } | { kind: 'bg'; method: keyof BackgroundApi; args: unknown[] };
 
-export type Response = { ok: true; result: unknown } | { ok: false; error: string; errorCode?: PredictionOrderError['code'] };
+export type Response =
+  | { ok: true; result: unknown }
+  | { ok: false; error: string; errorCode?: PredictionOrderError['code']; errorFee?: PredictionOrderError['fee'] };
 
 export const DAPP_PORT = 'duo-dapp';
 

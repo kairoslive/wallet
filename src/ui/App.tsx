@@ -23,6 +23,7 @@ import { TxDetails } from './pages/TxDetails';
 import { Contacts } from './pages/Contacts';
 import { Predict } from './pages/Predict';
 import { PredictCombos } from './pages/PredictCombos';
+import { PredictFees } from './pages/PredictFees';
 import { PredictEvent } from './pages/PredictEvent';
 import { PredictMarket } from './pages/PredictMarket';
 import { PredictSearch } from './pages/PredictSearch';
@@ -46,6 +47,7 @@ const ROUTES: Record<string, () => ReactElement | null> = {
   '/settings/contacts': Contacts,
   '/predict': Predict,
   '/predict/combos': PredictCombos,
+  '/predict/fees': PredictFees,
   '/predict/event': PredictEvent,
   '/predict/market': PredictMarket,
   '/predict/search': PredictSearch,

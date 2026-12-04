@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { TradePlan } from '@kairos.trade/sdk';
 import { formatUnits, parseUnits } from '../../core/format';
+import { PredictionOrderError } from '../../core/predictions/execution';
+import { planFeeQuoteStale } from '../../core/predictions/fees';
 import type { FundingSource } from '../../core/predictions/plans';
 import type { MarketDetail } from '../../core/predictions/types';
 import { VENUE_INFO } from '../../core/predictions/venues';
 import { api } from '../lib/api';
 import { invalidateAfterTrade } from '../lib/predictQueries';
 import { Button, ErrorNote, Field, Sheet } from './ui';
+import { FeeBlockedNotice } from './PredictionFees';
 
 const SOURCE_LABEL: Record<FundingSource, string> = { arbitrum: 'Arbitrum', polygon: 'Polygon' };
 const FINAL = new Set(['completed', 'expired', 'failed', 'funded_trade_failed', 'funded_trade_expired', 'refunded']);
@@ -58,42 +61,62 @@ function FundedOrderSheet({
   const [plan, setPlan] = useState<TradePlan>();
   const [attempted, setAttempted] = useState(false);
   const [checked, setChecked] = useState(false);
+  const [blocked, setBlocked] = useState<PredictionOrderError>();
+  const [note, setNote] = useState<string>();
+  const staleRetried = useRef(false);
   const venue = VENUE_INFO[market.venue];
   const finished = plan && FINAL.has(plan.status);
   const completed = plan?.status === 'completed';
 
-  const run = async () => {
+  const prepare = async () => {
+    const cap = parseUnits(budget, 6);
+    const p = canonical(price, 18);
+    const size = canonical(shares, 18);
+    if (cap <= 0n || Number(p) <= 0 || Number(p) >= 1 || Number(size) <= 0) {
+      throw new Error('Enter a limit price between 0 and 1, a positive share count, and a USDC limit.');
+    }
+    return api.predictionPrepareFundedBuy(accountId, {
+      marketId: market.marketId,
+      tokenId: token,
+      price: p,
+      shares: size,
+      funding: { source, maxAmountRaw: cap.toString() },
+    });
+  };
+
+  const run = async (fresh = false) => {
     setBusy(true);
     setError(undefined);
+    setBlocked(undefined);
     try {
-      if (!plan) {
-        const cap = parseUnits(budget, 6);
-        const p = canonical(price, 18);
-        const size = canonical(shares, 18);
-        if (cap <= 0n || Number(p) <= 0 || Number(p) >= 1 || Number(size) <= 0) {
-          throw new Error('Enter a limit price between 0 and 1, a positive share count, and a USDC limit.');
-        }
-        setPlan(
-          await api.predictionPrepareFundedBuy(accountId, {
-            marketId: market.marketId,
-            tokenId: token,
-            price: p,
-            shares: size,
-            funding: { source, maxAmountRaw: cap.toString() },
-          }),
-        );
+      if (!plan || fresh) {
+        setPlan(await prepare());
+        setAttempted(false);
+        setChecked(false);
       } else {
         const check = attempted;
         setAttempted(true);
         const next = check
           ? await api.predictionFundedBuyStatus(accountId, plan.id)
           : await api.predictionExecuteFundedBuy(accountId, plan.id);
+        if (FINAL.has(next.status)) invalidateAfterTrade(accountId);
+        if (planFeeQuoteStale(next.error) && !staleRetried.current) {
+          // Refused before dispatch: nothing traded. Prepare once more, and show the new plan for confirmation.
+          staleRetried.current = true;
+          setNote(
+            'The plan’s fee terms changed before it was sent, so nothing traded. This is a new plan: check it, then confirm.',
+          );
+          setPlan(await prepare());
+          setAttempted(false);
+          setChecked(false);
+          return;
+        }
         setPlan(next);
         if (check) setChecked(true);
-        if (FINAL.has(next.status)) invalidateAfterTrade(accountId);
       }
     } catch (reason) {
-      setError((reason as Error).message);
+      if (reason instanceof PredictionOrderError && reason.code === 'FEE_SETTLEMENT_REQUIRED') setBlocked(reason);
+      else setError((reason as Error).message);
     } finally {
       setBusy(false);
     }
@@ -202,11 +225,17 @@ function FundedOrderSheet({
             )}
           </>
         )}
+        {note && (
+          <div className="notice info" role="status">
+            {note}
+          </div>
+        )}
+        {blocked && <FeeBlockedNotice accountId={accountId} error={blocked} onSettled={() => void run(true)} />}
         <ErrorNote error={error} />
         <Button
           block
           loading={busy}
-          disabled={!plan && (!price || !shares || !budget)}
+          disabled={!!blocked || (!plan && (!price || !shares || !budget))}
           onClick={finished ? onClose : () => void run()}
         >
           {finished ? 'Done' : attempted ? 'Check status' : plan ? 'Confirm funded buy' : 'Review funded buy'}

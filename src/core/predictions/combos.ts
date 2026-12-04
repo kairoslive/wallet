@@ -20,6 +20,9 @@ export interface ComboResult {
   shares: string;
   exchangeFee: string;
   kairosFee: string;
+  /** The partner's share of the platform fee; `totalFee` is it plus `kairosFee`. Both accrue as fee debt. */
+  partnerFee?: string;
+  totalFee?: string;
   cost?: string;
   totalCost?: string;
   grossProceeds?: string;
@@ -102,7 +105,11 @@ export function verifyComboResult(result: ComboResult, input: ComboInput, positi
     throw new Error('Kairos returned a price for a different combo.');
   const price = comboUnits(result.price);
   const shares = comboUnits(result.shares);
-  const fee = comboUnits(result.kairosFee);
+  const kairosFee = comboUnits(result.kairosFee);
+  const partnerFee = result.partnerFee === undefined ? 0n : comboUnits(result.partnerFee);
+  // `totalFee` is the Kairos and partner fee together; older nodes send only `kairosFee`.
+  const fee = result.totalFee === undefined ? kairosFee : comboUnits(result.totalFee);
+  if (fee !== kairosFee + partnerFee) throw new Error('Kairos returned an inconsistent combo fee.');
   comboUnits(result.exchangeFee);
   if (price <= 0n || price > 1_000_000n || shares <= 0n) throw new Error('Kairos returned an invalid combo quote.');
   if (input.side === 'buy') {

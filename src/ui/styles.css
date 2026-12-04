@@ -2610,3 +2610,88 @@ a,
 .funded-summary > :last-child {
   text-align: right;
 }
+
+/* Trading fees */
+.mini-btn.warn {
+  background: var(--warn-bg);
+  border-color: #f1d79c;
+  color: var(--warn-ink);
+}
+.fee-meter {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.fee-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 300ms var(--ease-out);
+}
+.fee-meter.over > span {
+  background: #d99a1e;
+}
+.fee-meter.full > span {
+  background: var(--neg);
+}
+.settle-steps {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.settle-steps li {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.settle-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  background: var(--bg);
+}
+.settle-steps li.active {
+  color: var(--ink);
+}
+.settle-steps li.active .settle-dot {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--accent-soft);
+}
+.settle-steps li.done {
+  color: var(--ink-2);
+}
+.settle-steps li.done .settle-dot {
+  border-color: var(--yes);
+  background: var(--yes);
+  color: #fff;
+}
+.settle-steps li.ended {
+  color: var(--neg);
+}
+.settle-steps li.ended .settle-dot {
+  border-color: var(--neg);
+}
+.settle-status {
+  gap: 8px;
+  align-items: center;
+  font-weight: 650;
+}
+.settle-option {
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}

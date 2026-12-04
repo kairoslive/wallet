@@ -4,9 +4,6 @@ import {
   TradePlansClient,
   FeesClient,
   FeeSettlementRequiredError,
-  type FeeSettlement,
-  type FeeSummary,
-  type FeeVenue,
   type TradePlan,
   type TradePlanInput,
   type WalletContext,
@@ -16,7 +13,14 @@ import {
   type RequestOptions,
   type WalletStatus,
 } from '@kairos.trade/sdk';
-import { keccak256, type Hex, type TransactionRequest } from 'viem';
+import {
+  keccak256,
+  parseTransaction,
+  TransactionNotFoundError,
+  TransactionReceiptNotFoundError,
+  type Hex,
+  type TransactionRequest,
+} from 'viem';
 import { PublicKey, type Keypair } from '@solana/web3.js';
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import {
@@ -49,7 +53,7 @@ import { fetchEvmHistory } from '../history/evm';
 import { fetchSolanaHistory } from '../history/solana';
 import { mergeHistory } from '../history/merge';
 import { fetchPrices, lookupPrice, priceKey } from '../prices';
-import { formatAmount, formatUnits, parseUnits, toUsd } from '../format';
+import { formatAmount, formatUnits, parseUnits, shortAddress, toUsd } from '../format';
 import { defaultTokens, mergeTokens, nativeToken, tokenKey } from '../tokens';
 import { DEFAULT_NETWORKS, validateNetwork } from '../networks';
 import { discoverEvmTokens, fetchSolanaTokenMeta } from '../discovery';
@@ -93,7 +97,29 @@ import {
   type RouteContext,
   type RouteProgress,
 } from '../predictions/verify';
-import { FEE_DECIMALS, VENUE_INFO, isVenue, type Venue } from '../predictions/venues';
+import { VENUE_INFO, isVenue, type Venue } from '../predictions/venues';
+import {
+  FEE_RAILS,
+  FINAL_SETTLEMENT,
+  feeBlockOf,
+  isFeeQuoteStale,
+  isFeeVenue,
+  nothingOwed,
+  sameEstimatedFee,
+  checkFeeCeiling,
+  stepFee,
+  venueOfAsset,
+  verifySettlement,
+  feeUsd as feeDollars,
+  type EstimatedFee,
+  type FeeBlock,
+  type FeePayment,
+  type FeeSettlement,
+  type FeeSummary,
+  type FeeVenue,
+  type VenueFees,
+} from '../predictions/fees';
+import type { FeeOpenResult } from '../predictions/feeFlow';
 import {
   ARBITRUM_USDC,
   HYPERLIQUID_BRIDGE,
@@ -152,8 +178,11 @@ import {
   toRouteExecution,
   needsPolymarketReconnect,
   isUnconfirmedOrder,
+  legFromOrder,
   PredictionOrderError,
   venueErrorCode,
+  type OrderConfirmation,
+  type OrderQuote,
   type RouteExecution,
   type RouteLegResult,
   type RoutedBuyRequest,
@@ -199,8 +228,115 @@ const K = {
   /** Pending pUSD withdrawals from trading wallets, by account id (they span the hour-long timelock). */
   predictionWithdrawals: 'predictionWithdrawals',
   predictionActivity: 'predictionActivity',
+  /** Signed fee transfers by environment and wallet, kept until mined so a retry never pays twice. */
+  predictionFeeTxs: 'predictionFeeTxs',
+  /** The treasury each environment and venue was last paid to: a change is shown before paying. */
+  predictionFeeTreasuries: 'predictionFeeTreasuries',
   contacts: 'contacts',
 } as const;
+
+interface StoredFeeTx {
+  venue: FeeVenue;
+  networkId: string;
+  raw: Hex;
+  hash: Hex;
+  at: number;
+}
+
+type OrderParams = {
+  marketId: string;
+  outcome: string;
+  side: 'buy' | 'sell';
+  price: string;
+  size: string;
+  timeInForce?: TimeInForce;
+  /** A buy's spending limit, venue fee included: an order that could cost more is refused. */
+  maxSpend?: number;
+};
+
+interface PendingOrder {
+  accountId: string;
+  executionUrl: string;
+  market: MarketDetail;
+  order: OrderInput;
+  tokenId: string;
+  /** The step Kairos is holding the order at. */
+  step: Step;
+  /** The fee last shown for this order; only this one is signed. */
+  shownFee?: EstimatedFee;
+  expiresAtMs: number;
+  /** A stale quote was already renewed once. */
+  staleRetried: boolean;
+  running?: boolean;
+}
+
+class PredictionNotSetUp extends Error {
+  constructor() {
+    super('Set up your prediction trading wallet first.');
+    this.name = 'PredictionNotSetUp';
+  }
+}
+
+/** Stops an order at a signature whose fee the user hasn't seen. */
+class FeeReviewNeeded extends Error {
+  constructor() {
+    super('Review the order fee before signing.');
+    this.name = 'FeeReviewNeeded';
+  }
+}
+
+/** Whether a step asks for the order signature itself, rather than setup that comes first. */
+/** A chain error in plain words: viem's short message, without the RPC URL or the raw transaction. */
+function chainError(e: unknown): Error {
+  const short = (e as { shortMessage?: unknown })?.shortMessage;
+  const text = typeof short === 'string' && short ? short : (e as Error)?.message || 'The network refused the payment.';
+  return new Error(text.split('\n')[0].replace(/https?:\/\/\S+/g, 'the RPC'), { cause: e });
+}
+
+/**
+ * Where a fee transfer stands on this wallet's RPC. Only answers count: an RPC error throws, so a
+ * lagging or failing node is never read as "dropped".
+ */
+async function feeTxSeen(network: EvmNetwork, hash: Hex): Promise<'mined' | 'pending' | 'unknown'> {
+  const client = evm.publicClient(network);
+  try {
+    await client.getTransactionReceipt({ hash });
+    return 'mined';
+  } catch (e) {
+    if (!(e instanceof TransactionReceiptNotFoundError)) throw chainError(e);
+  }
+  try {
+    await client.getTransaction({ hash });
+    return 'pending';
+  } catch (e) {
+    if (!(e instanceof TransactionNotFoundError)) throw chainError(e);
+  }
+  return 'unknown';
+}
+
+/** The transfer saved for a settlement must still be exactly the one it asks for. */
+function checkStoredFeeTx(stored: StoredFeeTx, payment: Extract<FeePayment, { kind: 'transaction' }>) {
+  const tx = parseTransaction(stored.raw);
+  if (
+    tx.chainId !== payment.chainId ||
+    !sameAddress(tx.to ?? undefined, payment.tx.to) ||
+    (tx.data ?? '0x').toLowerCase() !== payment.tx.data.toLowerCase() ||
+    (tx.value ?? 0n) !== 0n
+  ) {
+    throw new UnsafeSigningRequestError('fee payment: the transfer saved for this settlement is not the one it asks for now');
+  }
+}
+
+function orderSignatureStep(step: Step): boolean {
+  if (step.request?.method !== 'eth_signTypedData_v4') return false;
+  try {
+    const raw = step.request.params[1];
+    const td = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { primaryType?: string };
+    return ROUTED_ORDER_SIGNATURES.has(String(td?.primaryType));
+  } catch {
+    return false;
+  }
+}
 
 const MAX_TXS = 500;
 
@@ -1632,23 +1768,31 @@ export class WalletService {
     const position = validateCombo(input);
     const cfg = await this.comboConfig();
     const acct = await this.predictionAccount(accountId);
-    const quote = await kairos.runAction<ComboResult>(
-      cfg,
-      acct.evmAddress,
-      { ...input, type: 'comboQuote' },
-      {
-        fetchFn: this.fetchFn,
-        answer: async () => {
-          throw new UnsafeSigningRequestError('combo quotes require no signature');
+    let quote: ComboResult;
+    try {
+      quote = await kairos.runAction<ComboResult>(
+        cfg,
+        acct.evmAddress,
+        { ...input, type: 'comboQuote' },
+        {
+          fetchFn: this.fetchFn,
+          answer: async () => {
+            throw new UnsafeSigningRequestError('combo quotes require no signature');
+          },
         },
-      },
-    );
+      );
+    } catch (e) {
+      const block = feeBlockOf(e);
+      if (block) throw await this.feeBlocked(accountId, 'polymarket', block);
+      throw e;
+    }
     return verifyComboResult(quote, input, position);
   }
 
   private readonly comboTrades = new Set<string>();
 
-  async predictionComboTrade(accountId: string, input: ComboTradeInput): Promise<ComboResult> {
+  /** `reviewedFee`: the `totalFee` of the quote the user confirmed; a combo asking to sign more is stopped. */
+  async predictionComboTrade(accountId: string, input: ComboTradeInput, reviewedFee?: string): Promise<ComboResult> {
     const position = validateCombo(input);
     const limit = comboUnits(input.side === 'buy' ? input.maxPrice : input.minProceeds);
     if (limit <= 0n || (input.side === 'buy' && limit > 1_000_000n)) throw new Error('Invalid combo price limit.');
@@ -1657,10 +1801,26 @@ export class WalletService {
     if (this.comboTrades.has(key)) throw new Error('A trade for this combo is already being confirmed.');
     this.comboTrades.add(key);
     try {
-      const result = await this.runPredictionAction<ComboResult>(accountId, { ...input, type: 'combo' });
+      const result = await this.runPredictionAction<ComboResult>(accountId, { ...input, type: 'combo' }, undefined, undefined, {
+        approveFee: (step) => {
+          const fee = stepFee(step);
+          if (fee && reviewedFee !== undefined && Number(fee.totalFee) > Number(reviewedFee) + 1e-9) {
+            throw new PredictionOrderError('The combo’s fee went up since your quote. Nothing was placed.', 'FEE_QUOTE_STALE');
+          }
+        },
+      });
       if (result?.status !== 'CONFIRMED') throw new Error('Kairos returned an unconfirmed combo fill.');
       return verifyComboResult(result, input, position);
     } catch (e) {
+      if (e instanceof PredictionOrderError) throw e;
+      const block = feeBlockOf(e);
+      if (block) throw await this.feeBlocked(accountId, 'polymarket', block);
+      if (isFeeQuoteStale(e)) {
+        throw new PredictionOrderError(
+          'The combo’s fee terms changed before it was placed. Nothing was placed.',
+          'FEE_QUOTE_STALE',
+        );
+      }
       if (
         e instanceof UnsafeSigningRequestError ||
         (e instanceof HttpError && e.status < 500 && e.status !== 408 && e.status !== 409)
@@ -1856,7 +2016,7 @@ export class WalletService {
         const result = await this.kairosRead<T | undefined>(accountId, undefined, (_cfg, _wallet, token) =>
           http.request<T>(method, path, { ...opts, headers: { authorization: `SIWE ${token}` } }),
         );
-        if (result === undefined) throw new Error('Set up your prediction trading wallet first.');
+        if (result === undefined) throw new PredictionNotSetUp();
         if (method === 'POST') checkResponse?.(result, path);
         return result;
       },
@@ -1938,14 +2098,10 @@ export class WalletService {
       .then(() => {
         throw new Error('Kairos did not return a reviewable plan for this order.');
       })
-      .catch((error) => {
+      .catch(async (error) => {
         if (error instanceof PlanReviewed && checked) return checked;
-        if (error instanceof FeeSettlementRequiredError) {
-          throw new Error(
-            'Settle the outstanding balance in Predictions → Positions → Trading fees, then review the order again.',
-            { cause: error },
-          );
-        }
+        if (error instanceof FeeSettlementRequiredError)
+          throw await this.feeBlocked(accountId, market.venue, feeBlockOf(error) ?? {});
         throw error;
       });
     if (
@@ -2070,43 +2226,200 @@ export class WalletService {
     return (await this.store.get<Record<string, PredictionActivity[]>>(K.predictionActivity))?.[key] ?? [];
   }
 
+  // ---------------------------------------------------------------- trading fees (/v3/fees)
+
+  /** What the wallet owes per venue, the limit that stops its next buy, and any open settlement. */
   async predictionFees(accountId: string): Promise<FeeSummary> {
     const acct = await this.predictionAccount(accountId);
     const cfg = await this.kairosConfig();
-    return new FeesClient(this.predictionSdkContext(accountId, cfg)).summary(acct.evmAddress);
+    let raw: { venues?: VenueFees[] };
+    try {
+      raw = (await new FeesClient(this.predictionSdkContext(accountId, cfg)).summary(acct.evmAddress)) as unknown as typeof raw;
+    } catch (e) {
+      // A wallet that never set up has never traded, so it owes nothing.
+      if (e instanceof PredictionNotSetUp) return { venues: [] };
+      throw e;
+    }
+    const venues = (raw?.venues ?? []).filter((v) => isFeeVenue(v.venue));
+    for (const v of venues) {
+      // Amounts are shown with these decimals, so they must be the collateral's, not the server's word.
+      if (v.decimals !== FEE_RAILS[v.venue].decimals) throw new Error('Kairos reported trading fees in an unexpected unit.');
+      if (!/^-?\d{1,78}$/.test(String(v.owedRaw)) || !/^\d{1,78}$/.test(String(v.thresholdRaw))) {
+        throw new Error('Kairos reported trading fees the wallet cannot read.');
+      }
+    }
+    // An older node leaves the field out, and Kairos reads an absent setting as blocking.
+    return { venues: venues.map((v) => ({ ...v, settlementBlocking: v.settlementBlocking !== false })) };
   }
 
   private readonly feePayments = new Mutex();
 
-  private feePaymentKey(cfg: KairosConfig, wallet: string, id: string) {
-    return `predictionFee|${cfg.executionUrl}|${cfg.partnerId}|${wallet.toLowerCase()}|${id}`;
+  /** The fee chain's network, refused unless it really is that chain: the payment is signed for it. */
+  private async feeNetwork(venue: FeeVenue): Promise<EvmNetwork> {
+    const rail = FEE_RAILS[venue];
+    const network = (await this.getNetwork(rail.networkId)) as EvmNetwork;
+    if (network.type !== 'evm' || network.chainId !== rail.chainId) {
+      throw new UnsafeSigningRequestError(`fee payment: your ${rail.network} network is set to another chain`);
+    }
+    return network;
   }
 
-  async predictionPrepareFee(accountId: string, venue: FeeVenue) {
-    if (venue !== 'polymarket' && venue !== 'predictfun') throw new Error('Unsupported fee settlement venue.');
+  private feeTxScope(cfg: KairosConfig, wallet: string) {
+    return `${cfg.executionUrl}|${wallet.toLowerCase()}`;
+  }
+
+  /** Transfers signed for transaction-kind settlements, by settlement id, until they are mined. */
+  private async feeTxs(cfg: KairosConfig, wallet: string): Promise<Record<string, StoredFeeTx>> {
+    const all = (await this.store.get<Record<string, Record<string, StoredFeeTx>>>(K.predictionFeeTxs)) ?? {};
+    return all[this.feeTxScope(cfg, wallet)] ?? {};
+  }
+
+  private async setFeeTx(cfg: KairosConfig, wallet: string, id: string, tx: StoredFeeTx | undefined) {
+    await this.mutex.run(async () => {
+      const all = (await this.store.get<Record<string, Record<string, StoredFeeTx>>>(K.predictionFeeTxs)) ?? {};
+      const scope = { ...(all[this.feeTxScope(cfg, wallet)] ?? {}) };
+      if (tx) scope[id] = tx;
+      else delete scope[id];
+      // A reported transfer is credited up to 7 days after its settlement expires; keep it no longer.
+      for (const [k, v] of Object.entries(scope)) if (v.at < Date.now() - 8 * 86_400_000) delete scope[k];
+      await this.store.set(K.predictionFeeTxs, { ...all, [this.feeTxScope(cfg, wallet)]: scope });
+    });
+  }
+
+  private feeTreasuryKey(cfg: KairosConfig, venue: FeeVenue) {
+    return `${cfg.executionUrl}|${venue}`;
+  }
+
+  /** The settlement pays another treasury than this environment's last payment did. */
+  private async feeTreasuryChanged(cfg: KairosConfig, venue: FeeVenue, treasury: string): Promise<boolean> {
+    const pinned = (await this.store.get<Record<string, string>>(K.predictionFeeTreasuries))?.[this.feeTreasuryKey(cfg, venue)];
+    return !!pinned && !sameAddress(pinned, treasury);
+  }
+
+  private async pinFeeTreasury(cfg: KairosConfig, venue: FeeVenue, treasury: string) {
+    await this.mutex.run(async () => {
+      const all = (await this.store.get<Record<string, string>>(K.predictionFeeTreasuries)) ?? {};
+      await this.store.set(K.predictionFeeTreasuries, { ...all, [this.feeTreasuryKey(cfg, venue)]: treasury.toLowerCase() });
+    });
+  }
+
+  /**
+   * One fee transfer in flight per venue: a new settlement can open while an earlier transfer is still
+   * in a mempool (Kairos expires a hash it can't see after an hour), and both could then land.
+   */
+  private async refuseWhileFeeTxPending(cfg: KairosConfig, wallet: string, venue: FeeVenue, settlementId: string) {
+    for (const [id, tx] of Object.entries(await this.feeTxs(cfg, wallet))) {
+      if (id === settlementId || tx.venue !== venue) continue;
+      const seen = await feeTxSeen(await this.feeNetwork(venue), tx.hash);
+      if (seen === 'mined') {
+        await this.setFeeTx(cfg, wallet, id, undefined);
+        continue;
+      }
+      if (seen === 'pending') {
+        throw new Error(
+          `Your last fee payment (${shortAddress(tx.hash, 6)}) is still pending on ${FEE_RAILS[venue].network}. Wait for it to confirm before paying again.`,
+        );
+      }
+      // Unknown here, and Kairos ended its settlement after not seeing it for an hour: the new transfer
+      // takes the next free nonce. Should the old one still land, Kairos credits it within 7 days.
+    }
+  }
+
+  private async checkFeePayment(cfg: KairosConfig, wallet: string, venue: FeeVenue, settlement: FeeSettlement) {
+    const tradingWallet = venue === 'polymarket' ? await this.tradingWalletOf(cfg, wallet) : undefined;
+    return verifySettlement(settlement, { wallet, venue, tradingWallet });
+  }
+
+  private async feeCollateral(venue: FeeVenue, holder: string): Promise<bigint | undefined> {
+    const rail = FEE_RAILS[venue];
+    try {
+      const network = await this.feeNetwork(venue);
+      const token = {
+        networkId: network.id,
+        address: rail.token,
+        symbol: rail.currency,
+        name: rail.currency,
+        decimals: rail.decimals,
+      };
+      return (await evm.getTokenBalances(network, holder, [token])).get(rail.token.toLowerCase());
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Opens (or reopens) the settlement of a venue's fees and checks what it asks for. Nothing is signed:
+   * the user reviews the amount, payee and network fee, then {@link predictionFeePay} pays it.
+   */
+  async predictionFeeOpen(accountId: string, venue: FeeVenue): Promise<FeeOpenResult> {
+    if (!isFeeVenue(venue)) throw new Error('Unsupported fee settlement venue.');
     const acct = await this.predictionAccount(accountId);
     const cfg = await this.kairosConfig();
     const fees = new FeesClient(this.predictionSdkContext(accountId, cfg));
-    const settlement = await fees.createSettlement(acct.evmAddress, venue);
-    checkFeeDecimals(settlement);
-    const key = this.feePaymentKey(cfg, acct.evmAddress, settlement.id);
-    const signed = await this.store.get<{ raw: Hex; hash: Hex }>(key);
-    let gasMaxWei: string | undefined;
-    if (!signed && venue === 'predictfun' && settlement.status === 'awaiting_signature') {
-      const { tx, network } = await this.predictionFeeTransaction(settlement, acct.evmAddress);
-      gasMaxWei = (await evm.estimateTx(network, tx)).fee.toString();
+    let settlement: FeeSettlement;
+    try {
+      settlement = (await fees.createSettlement(acct.evmAddress, venue)) as unknown as FeeSettlement;
+    } catch (e) {
+      if (nothingOwed(e)) return { kind: 'nothing' };
+      throw e;
     }
-    return { settlement, gasMaxWei, resuming: !!signed };
+    if (settlement?.venue !== venue || typeof settlement.id !== 'string') {
+      throw new UnsafeSigningRequestError('fee payment: Kairos returned a settlement for another venue');
+    }
+    if (settlement.status !== 'awaiting_signature') return { kind: 'settlement', settlement };
+    const payment = await this.checkFeePayment(cfg, acct.evmAddress, venue, settlement);
+    const treasuryChanged = await this.feeTreasuryChanged(cfg, venue, payment.treasury);
+    if (payment.kind === 'signature') {
+      const balanceRaw = await this.feeCollateral(venue, payment.holdingWallet);
+      return {
+        kind: 'review',
+        review: { settlement, kind: 'signature', resuming: false, treasuryChanged, balanceRaw: balanceRaw?.toString() },
+      };
+    }
+    const network = await this.feeNetwork(venue);
+    const stored = (await this.feeTxs(cfg, acct.evmAddress))[settlement.id];
+    // Already signed (perhaps on chain, with only the answer lost): paying resends those bytes, whatever the
+    // balance is now. They are kept until Kairos ends this settlement, never replaced by a second transfer.
+    if (stored) {
+      checkStoredFeeTx(stored, payment);
+      return { kind: 'review', review: { settlement, kind: 'transaction', resuming: true, treasuryChanged } };
+    }
+    await this.refuseWhileFeeTxPending(cfg, acct.evmAddress, venue, settlement.id);
+    const balanceRaw = await this.feeCollateral(venue, payment.holdingWallet);
+    const short = balanceRaw !== undefined && balanceRaw < BigInt(payment.amountRaw);
+    const [estimate, gas] = await Promise.all([
+      // A transfer the wallet can't cover reverts in estimation; the review says what's missing instead.
+      short ? undefined : evm.estimateTx(network, payment.tx).catch((e: unknown) => Promise.reject(chainError(e))),
+      evm.getNativeBalance(network, acct.evmAddress).catch(() => undefined),
+    ]);
+    return {
+      kind: 'review',
+      review: {
+        settlement,
+        kind: 'transaction',
+        resuming: false,
+        treasuryChanged,
+        balanceRaw: balanceRaw?.toString(),
+        gasMaxWei: estimate?.fee.toString(),
+        gasBalanceWei: gas?.toString(),
+      },
+    };
   }
 
-  async predictionSettleFee(
+  /**
+   * Pays the settlement the user reviewed: exactly the requested transfer, signed (Polymarket deposit
+   * wallet) or sent from this wallet, then answers Kairos. Returns the settlement as Kairos then has it.
+   * `broadcast: 'kairos'` answers a transaction with the signed bytes for Kairos to send.
+   */
+  async predictionFeePay(
     accountId: string,
-    review: {
+    reviewed: {
       id: string;
       venue: FeeVenue;
       amountRaw: string;
       treasury: string;
       gasMaxWei?: string;
+      broadcast?: 'wallet' | 'kairos';
     },
   ): Promise<FeeSettlement> {
     return this.feePayments.run(async () => {
@@ -2114,87 +2427,113 @@ export class WalletService {
       const wallet = acct.evmAddress;
       const cfg = await this.kairosConfig();
       const fees = new FeesClient(this.predictionSdkContext(accountId, cfg));
-      const settlement = await fees.getSettlement(review.id, wallet);
+      const read = async () => (await fees.getSettlement(reviewed.id, wallet)) as unknown as FeeSettlement;
+      const settlement = await read();
+      if (settlement?.id !== reviewed.id) throw new UnsafeSigningRequestError('fee payment: Kairos returned another settlement');
+      // Already answered (a retry after a lost response): follow it instead of paying again.
       if (settlement.status !== 'awaiting_signature') return settlement;
-      const holding = settlement.venue === 'polymarket' ? await this.tradingWalletOf(cfg, wallet) : wallet;
-      if (
-        settlement.id !== review.id ||
-        settlement.venue !== review.venue ||
-        settlement.amountRaw !== review.amountRaw ||
-        !isValidAddress('evm', settlement.treasury) ||
-        !sameAddress(settlement.treasury, review.treasury) ||
-        !sameAddress(settlement.holdingWallet, holding) ||
-        settlement.decimals !== FEE_DECIMALS[settlement.venue]
-      ) {
-        throw new UnsafeSigningRequestError('the fee settlement changed since review');
+      const payment = await this.checkFeePayment(cfg, wallet, reviewed.venue, settlement);
+      if (payment.amountRaw !== reviewed.amountRaw || !sameAddress(payment.treasury, reviewed.treasury)) {
+        throw new UnsafeSigningRequestError('fee payment: the payment changed since you reviewed it');
       }
-      const key = this.feePaymentKey(cfg, wallet, settlement.id);
-      const signer = this.predictionSdkSigner(acct, new Set(['Batch']), '0x89');
-      const provider: Eip1193Provider = {
-        request: async (request) => {
-          if (request.method !== 'eth_sendTransaction') return signer.request(request);
-          // Fee SDK validates the exact recipient, asset, amount, owner and chain before asking the provider.
-          const { tx, network } = await this.predictionFeeTransaction(settlement, wallet);
-          let signed = await this.store.get<{ raw: Hex; hash: Hex }>(key);
-          if (!signed) {
-            const fee = await evm.estimateTx(network, tx);
-            if (!review.gasMaxWei || fee.fee > BigInt(review.gasMaxWei)) {
-              throw new Error('The BNB network fee increased. Review the payment again.');
-            }
-            const pricing =
-              fee.gasPrice !== undefined
-                ? { gasPrice: fee.gasPrice }
-                : { maxFeePerGas: fee.maxFeePerGas, maxPriorityFeePerGas: fee.maxPriorityFeePerGas };
-            const raw = await evm.signTransaction(network, this.evmKey(acct), { ...tx, gas: fee.gas, ...pricing });
-            signed = { raw, hash: keccak256(raw) };
-            // Save before broadcast so a retry sends the same transaction, including after a lost response.
-            await this.store.set(key, signed);
+      const answer = async (body: { signature: string } | { transactionHash: string } | { signedTransaction: string }) => {
+        try {
+          const answered = (await fees.answerSettlement(settlement.id, { wallet, ...body } as never)) as unknown as FeeSettlement;
+          if (answered?.id !== settlement.id) throw new Error('Kairos answered for another payment. Check your fees again.');
+          await this.pinFeeTreasury(cfg, payment.venue, payment.treasury);
+          return answered;
+        } catch (error) {
+          // A refusal that ends the settlement (410, 422, 502) shows on it: say so, and offer a fresh one.
+          const now = await read().catch(() => undefined);
+          if (now && (FINAL_SETTLEMENT.has(now.status) || now.status === 'submitted')) {
+            return { ...now, failure: now.failure || (error as Error).message };
           }
-          try {
-            await evm.publicClient(network).sendRawTransaction({ serializedTransaction: signed.raw });
-          } catch (error) {
-            if (!(await evm.txKnown(network, signed.hash))) throw error;
+          // 410: too close to its deadline to be answered, before Kairos marks it expired.
+          if ((error as { status?: number }).status === 410) {
+            const ended: FeeSettlement = { ...(now ?? settlement), status: 'expired', walletRequest: null };
+            return { ...ended, failure: (error as Error).message };
           }
-          return signed.hash;
-        },
+          throw error;
+        }
       };
-      const ctx = this.predictionSdkContext(accountId, cfg, provider);
-      const paying = new FeesClient({
-        ...ctx,
-        request: <T>(address: string, method: 'GET' | 'POST', path: string, opts?: RequestOptions) =>
-          method === 'POST' && path === '/v3/fees/settlements'
-            ? Promise.resolve(settlement as T)
-            : ctx.request<T>(address, method, path, opts),
-      });
-      try {
-        return await paying.settle(wallet, settlement.venue, { timeoutMs: 20_000 });
-      } catch (error) {
-        if (error instanceof WaitTimeoutError && error.last) return error.last as FeeSettlement;
-        throw error;
+      if (payment.kind === 'signature') {
+        const { domain, types, primaryType, message } = payment.typedData;
+        return answer({ signature: await evm.signTypedData(this.evmKey(acct), { domain, types, primaryType, message }) });
       }
+
+      const rail = FEE_RAILS[payment.venue];
+      const network = await this.feeNetwork(payment.venue);
+      if ((await evm.publicClient(network).getChainId()) !== rail.chainId) {
+        throw new UnsafeSigningRequestError(`fee payment: your ${rail.network} RPC serves another chain`);
+      }
+      let stored: StoredFeeTx | undefined = (await this.feeTxs(cfg, wallet))[settlement.id];
+      if (stored) checkStoredFeeTx(stored, payment);
+      if (!stored) {
+        await this.refuseWhileFeeTxPending(cfg, wallet, payment.venue, settlement.id);
+        const fee = await evm.estimateTx(network, payment.tx).catch((e: unknown) => Promise.reject(chainError(e)));
+        if (!reviewed.gasMaxWei || fee.fee > BigInt(reviewed.gasMaxWei)) {
+          throw new Error(`The ${rail.gasSymbol} network fee went up. Review the payment again.`);
+        }
+        const gas = await evm.getNativeBalance(network, wallet);
+        if (gas < fee.fee) {
+          throw new Error(`Add ${formatAmount(fee.fee - gas, 18)} ${rail.gasSymbol} on ${rail.network} to pay the network fee.`);
+        }
+        const pricing =
+          fee.gasPrice !== undefined
+            ? { gasPrice: fee.gasPrice }
+            : { maxFeePerGas: fee.maxFeePerGas, maxPriorityFeePerGas: fee.maxPriorityFeePerGas };
+        const raw = await evm
+          .signTransaction(network, this.evmKey(acct), { ...payment.tx, gas: fee.gas, ...pricing })
+          .catch((e: unknown) => Promise.reject(chainError(e)));
+        stored = { venue: payment.venue, networkId: network.id, raw, hash: keccak256(raw), at: Date.now() };
+        // Saved before it leaves the wallet, so a retry sends these same bytes and never a second transfer.
+        await this.setFeeTx(cfg, wallet, settlement.id, stored);
+      }
+      if (reviewed.broadcast === 'kairos') return answer({ signedTransaction: stored.raw });
+      try {
+        await evm.publicClient(network).sendRawTransaction({ serializedTransaction: stored.raw });
+      } catch {
+        // This wallet's RPC couldn't send it (or already has it): unless it's seen there, Kairos broadcasts
+        // these same bytes, which land at most once.
+        const seen = await feeTxSeen(network, stored.hash).catch(() => 'unknown' as const);
+        if (seen === 'unknown') return answer({ signedTransaction: stored.raw });
+      }
+      if (!(await this.getLocalTxs()).some((t) => t.hash === stored.hash)) {
+        await this.recordTx({
+          hash: stored.hash,
+          networkId: network.id,
+          chainType: 'evm',
+          from: wallet,
+          to: payment.treasury,
+          title: `Paid ${formatAmount(payment.amountRaw, rail.decimals)} ${rail.currency} in trading fees`,
+          direction: 'out',
+          kind: 'contract',
+          amount: formatUnits(payment.amountRaw, rail.decimals),
+          symbol: rail.currency,
+          timestamp: Date.now(),
+          status: 'pending',
+          source: 'local',
+        });
+      }
+      return answer({ transactionHash: stored.hash });
     });
   }
 
-  private async predictionFeeTransaction(settlement: FeeSettlement, wallet: string) {
-    const request = settlement.walletRequest?.request;
-    const payload = request?.params[0] as { to?: Hex; from?: Hex; data?: Hex } | undefined;
-    if (
-      settlement.venue !== 'predictfun' ||
-      request?.method !== 'eth_sendTransaction' ||
-      !sameAddress(payload?.from, wallet) ||
-      !payload?.to ||
-      !payload.data
-    ) {
-      throw new UnsafeSigningRequestError('unexpected fee transfer request');
-    }
-    const network = (await this.getNetwork('bsc')) as EvmNetwork;
-    return { tx: { from: wallet as Hex, to: payload.to, data: payload.data, value: 0n } satisfies TransactionRequest, network };
-  }
-
-  async predictionFeeStatus(accountId: string, id: string): Promise<FeeSettlement> {
+  /** Reads a settlement, which is what moves it forward. Poll until it is final. */
+  async predictionFeeSettlement(accountId: string, id: string): Promise<FeeSettlement> {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid settlement ID.');
     const acct = await this.predictionAccount(accountId);
     const cfg = await this.kairosConfig();
-    return new FeesClient(this.predictionSdkContext(accountId, cfg)).getSettlement(id, acct.evmAddress);
+    const settlement = (await new FeesClient(this.predictionSdkContext(accountId, cfg))
+      .getSettlement(id, acct.evmAddress)
+      .catch((e: { status?: number; message?: string }) => {
+        if (e?.status === 404 && /fee settlement not found/i.test(e.message ?? '')) {
+          throw new PredictionOrderError('Kairos can’t find this payment for this wallet.', 'FEE_SETTLEMENT_NOT_FOUND');
+        }
+        throw e;
+      })) as unknown as FeeSettlement;
+    if (settlement?.id !== id) throw new UnsafeSigningRequestError('fee payment: Kairos returned another settlement');
+    return settlement;
   }
 
   private async predictionTraderStats(accountId: string) {
@@ -2664,9 +3003,16 @@ export class WalletService {
     action: kairos.ActionInput,
     tokenId?: string,
     route?: { ctx: RouteContext; progress: RouteProgress; onStep?: (step: Step) => void; initialStep?: Step },
-    options: { reconnectPolymarket?: boolean; onOrderSigned?: () => void } = {},
+    options: {
+      reconnectPolymarket?: boolean;
+      onOrderSigned?: () => void;
+      /** Resume an action already started (an order quoted for review). */
+      initialStep?: Step;
+      /** Throws to stop before signing an order whose quoted fee the user hasn't approved. */
+      approveFee?: (step: Step) => void;
+    } = {},
   ): Promise<R> {
-    const { reconnectPolymarket = false, onOrderSigned } = options;
+    const { reconnectPolymarket = false, onOrderSigned, approveFee } = options;
     const acct = await this.predictionAccount(accountId);
     const cfg = action.type === 'combo' ? await this.comboConfig() : await this.kairosConfig();
     const tradingWallet = await this.tradingWalletOf(cfg, acct.evmAddress);
@@ -2678,7 +3024,7 @@ export class WalletService {
     const result = await kairos.runAction<R>(cfg, wallet, action, {
       fetchFn: this.fetchFn,
       onStep: route?.onStep,
-      initialStep: route?.initialStep,
+      initialStep: route?.initialStep ?? options.initialStep,
       polymarketOnly: reconnectPolymarket,
       answer: async (step) => {
         // A routed order's legs are ordinary venue orders: check the plan, then the leg like any order.
@@ -2750,6 +3096,10 @@ export class WalletService {
         if (route && !ROUTED_SIGNATURES.has(td.primaryType)) {
           throw new UnsafeSigningRequestError(`unexpected request ${td.primaryType} inside a routed order`);
         }
+        if (stepAction.type === 'order' && ROUTED_ORDER_SIGNATURES.has(td.primaryType)) {
+          // Every order signed, routed legs included, stays within the platform's 10% fee ceiling.
+          checkFeeCeiling(stepFee(step), Number(stepAction.price) * Number(stepAction.size));
+        }
         if (route && legIndex !== undefined && ROUTED_ORDER_SIGNATURES.has(td.primaryType)) {
           // One order signature per leg: a second would be a second order.
           if (route.progress.signed.has(legIndex)) throw new UnsafeSigningRequestError('this leg was already signed');
@@ -2759,6 +3109,11 @@ export class WalletService {
           const transferred = (route.progress.transferred ??= new Set());
           if (transferred.has(legIndex)) throw new UnsafeSigningRequestError('this leg already authorized a funding transfer');
           transferred.add(legIndex);
+        }
+        if (stepAction.type === 'order' && ROUTED_ORDER_SIGNATURES.has(td.primaryType)) approveFee?.(step);
+        if (stepAction.type === 'combo') {
+          checkFeeCeiling(stepFee(step), Number(stepAction.amount));
+          approveFee?.(step);
         }
         const types = { ...td.types };
         delete types.EIP712Domain;
@@ -2832,10 +3187,8 @@ export class WalletService {
     return result;
   }
 
-  async predictionOrder(
-    accountId: string,
-    params: { marketId: string; outcome: string; side: 'buy' | 'sell'; price: string; size: string; timeInForce?: TimeInForce },
-  ): Promise<OrderResult> {
+  /** Places one order and signs whatever fee Kairos quotes for it (for callers with no review screen). */
+  async predictionOrder(accountId: string, params: OrderParams): Promise<OrderResult> {
     const market = await this.predictionMarket(params.marketId);
     try {
       const result = await this.placeOrder(accountId, market, params);
@@ -2844,29 +3197,202 @@ export class WalletService {
       }
       return result;
     } catch (e) {
-      if (e instanceof PredictionOrderError) throw e;
-      const error = (e as Error).message;
-      if (needsPolymarketReconnect({ venue: market.venue, error, errorCode: venueErrorCode(e) })) {
-        throw new PredictionOrderError(error, 'POLYMARKET_SIGNER_MISMATCH');
-      }
-      // Kairos nodes can have order placement switched off (e.g. staging); say where to change it.
-      // The venue found nothing to match at the order's limit: the book moved, or was stale when priced.
-      if (
-        /no liquidity|no orders found to match|MARKET_INSUFFICIENT_LIQUIDITY|FOK_NOT_FILLED|^NO_MATCH/i.test((e as Error).message)
-      ) {
-        throw new Error(
-          `Nothing filled: the price moved before the order reached the exchange. Nothing was spent; check the book and try again, or use a limit order.`,
-          { cause: e },
-        );
-      }
-      if (/trading is not available on this node/i.test((e as Error).message)) {
-        throw new Error(
-          'This Kairos node has order placement turned off. Set a trading-enabled wallet API URL in Settings → Swap & data providers → Prediction markets.',
-          { cause: e },
-        );
-      }
-      throw e;
+      throw await this.explainOrderError(accountId, market, e);
     }
+  }
+
+  /** Plain words for an order refusal, with the codes the screen acts on. */
+  private async explainOrderError(accountId: string, market: MarketDetail, e: unknown): Promise<unknown> {
+    if (e instanceof PredictionOrderError) return e;
+    const block = feeBlockOf(e);
+    if (block) return this.feeBlocked(accountId, market.venue, block);
+    const error = (e as Error).message;
+    if (needsPolymarketReconnect({ venue: market.venue, error, errorCode: venueErrorCode(e) })) {
+      return new PredictionOrderError(error, 'POLYMARKET_SIGNER_MISMATCH');
+    }
+    // The venue found nothing to match at the order's limit: the book moved, or was stale when priced.
+    if (/no liquidity|no orders found to match|MARKET_INSUFFICIENT_LIQUIDITY|FOK_NOT_FILLED|^NO_MATCH/i.test(error)) {
+      return new Error(
+        `Nothing filled: the price moved before the order reached the exchange. Nothing was spent; check the book and try again, or use a limit order.`,
+        { cause: e },
+      );
+    }
+    // Kairos nodes can have order placement switched off (e.g. staging); say where to change it.
+    if (/trading is not available on this node/i.test(error)) {
+      return new Error(
+        'This Kairos node has order placement turned off. Set a trading-enabled wallet API URL in Settings → Swap & data providers → Prediction markets.',
+        { cause: e },
+      );
+    }
+    return e;
+  }
+
+  /** A buy refused until fees are settled: what's owed on which venue, in words and as data. */
+  private async feeBlocked(accountId: string, fallback: Venue | undefined, block: FeeBlock): Promise<PredictionOrderError> {
+    const venue = block.venue ?? venueOfAsset(block.assetKey) ?? (isFeeVenue(fallback) ? fallback : undefined);
+    let fee: FeeBlock = { ...block, venue };
+    // A buy that waited on setup ends with the code alone: read what's owed.
+    if (venue && (fee.owedRaw === undefined || fee.thresholdRaw === undefined)) {
+      const row = (await this.predictionFees(accountId).catch(() => undefined))?.venues.find((v) => v.venue === venue);
+      if (row) fee = { ...fee, assetKey: row.assetKey, owedRaw: row.owedRaw, thresholdRaw: row.thresholdRaw };
+    }
+    const owed = venue && fee.owedRaw ? ` ${feeDollars(fee.owedRaw, FEE_RAILS[venue].decimals)}` : '';
+    const where = venue ? ` on ${FEE_RAILS[venue].network}` : '';
+    return new PredictionOrderError(
+      `You owe${owed || ' unpaid'} trading fees${where}. Settle them to keep buying.`,
+      'FEE_SETTLEMENT_REQUIRED',
+      fee,
+    );
+  }
+
+  /** Orders started for review: Kairos holds each at its signature until the user confirms it. */
+  private readonly pendingOrders = new Map<string, PendingOrder>();
+
+  /**
+   * Starts an order without signing anything and returns the fee Kairos quotes for it. A buy over the
+   * fee threshold is refused here, before the user confirms anything.
+   */
+  async predictionQuoteOrder(accountId: string, params: OrderParams): Promise<OrderQuote> {
+    const market = await this.predictionMarket(params.marketId);
+    const { order, token } = await this.buildOrder(accountId, market, params);
+    if (params.side === 'buy' && params.maxSpend !== undefined) {
+      const price = Number(params.price);
+      const fee = market.fee?.kind === 'curve' ? feePerShare(market.fee, price) : 0;
+      if (Number(params.size) * (price + fee) > params.maxSpend + 1e-6) {
+        throw new Error('This order exceeds your spending limit. Review an updated trade.');
+      }
+    }
+    try {
+      return await this.quoteOrder(accountId, market, order, token.tokenId, false);
+    } catch (e) {
+      throw await this.explainOrderError(accountId, market, e);
+    }
+  }
+
+  private async quoteOrder(
+    accountId: string,
+    market: MarketDetail,
+    order: OrderInput,
+    tokenId: string,
+    staleRetried: boolean,
+  ): Promise<OrderQuote> {
+    const acct = await this.predictionAccount(accountId);
+    const cfg = await this.kairosConfig();
+    // Each quote is its own order: one that went stale never placed anything, so its id is not reused.
+    const fresh: OrderInput = { ...order, clientOrderId: orderId() };
+    const step = await kairos.startAction(cfg, acct.evmAddress, { type: 'order', ...fresh }, this.fetchFn);
+    if (step.status === 'failed') throw new kairos.ActionFailedError(step);
+    if (step.status !== 'needs_signature' || !step.id) throw new Error('Kairos did not return an order to review.');
+    for (const [id, p] of this.pendingOrders) if (p.expiresAtMs <= Date.now() && !p.running) this.pendingOrders.delete(id);
+    const id = randomId();
+    const pending: PendingOrder = {
+      accountId,
+      executionUrl: cfg.executionUrl,
+      market,
+      order: fresh,
+      tokenId,
+      step,
+      shownFee: stepFee(step),
+      expiresAtMs: Math.min(step.expiresAtMs ?? Infinity, Date.now() + 10 * 60_000),
+      staleRetried,
+    };
+    this.pendingOrders.set(id, pending);
+    return this.orderQuote(id, pending);
+  }
+
+  private orderQuote(id: string, p: PendingOrder): OrderQuote {
+    return {
+      id,
+      venue: p.market.venue,
+      estimatedFee: p.shownFee,
+      setupFirst: !p.shownFee && !orderSignatureStep(p.step),
+      expiresAtMs: p.expiresAtMs,
+    };
+  }
+
+  /**
+   * Signs and places a quoted order, at the fee the user saw (`shownFee`, as the review displayed it).
+   * Returns `review` instead of signing when the fee to sign isn't that one: the order reached its fee
+   * only after setup, or the quote went stale or expired and was renewed (once) with a new fee.
+   */
+  async predictionConfirmOrder(accountId: string, id: string, shownFee?: EstimatedFee): Promise<OrderConfirmation> {
+    const cfg = await this.kairosConfig();
+    const p = this.pendingOrders.get(id);
+    if (!p || p.accountId !== accountId || p.executionUrl !== cfg.executionUrl || p.running) {
+      throw new Error('This order review is no longer valid. Review the order again.');
+    }
+    const requote = async (reason: 'stale' | 'expired'): Promise<OrderConfirmation> => {
+      this.pendingOrders.delete(id);
+      const quote = await this.quoteOrder(accountId, p.market, p.order, p.tokenId, p.staleRetried || reason === 'stale');
+      return { kind: 'review', quote, reason };
+    };
+    // The screen showed another fee than this quote's: show this one first.
+    if (!sameEstimatedFee(shownFee, p.shownFee)) return { kind: 'review', quote: this.orderQuote(id, p), reason: 'fee-changed' };
+    if (p.expiresAtMs <= Date.now()) {
+      try {
+        return await requote('expired');
+      } catch (e) {
+        throw await this.explainOrderError(accountId, p.market, e);
+      }
+    }
+    p.running = true;
+    let signed = false;
+    let review: Step | undefined;
+    try {
+      const result = await this.runPredictionAction<OrderResult>(accountId, { type: 'order', ...p.order }, p.tokenId, undefined, {
+        initialStep: p.step,
+        onOrderSigned: () => (signed = true),
+        approveFee: (step) => {
+          const fee = stepFee(step);
+          if (fee && !sameEstimatedFee(fee, p.shownFee)) {
+            review = step;
+            throw new FeeReviewNeeded();
+          }
+        },
+      });
+      this.pendingOrders.delete(id);
+      if (isUnconfirmedOrder(result))
+        throw new PredictionOrderError('The order outcome is unconfirmed.', 'ORDER_OUTCOME_UNKNOWN');
+      return { kind: 'done', result };
+    } catch (e) {
+      if (e instanceof FeeReviewNeeded && review) {
+        // Kairos is holding the order at this signature; the next confirm resumes right here.
+        p.step = review;
+        p.shownFee = stepFee(review);
+        p.running = false;
+        return { kind: 'review', quote: this.orderQuote(id, p), reason: 'fee-changed' };
+      }
+      this.pendingOrders.delete(id);
+      if (isFeeQuoteStale(e)) {
+        // Nothing was placed. Renew the quote once and show it; a second stale answer is the user's call.
+        if (p.staleRetried) {
+          throw new Error(
+            'The fee changed again before the order was placed. Nothing was placed; review the order again in a moment.',
+            {
+              cause: e,
+            },
+          );
+        }
+        try {
+          return await requote('stale');
+        } catch (again) {
+          throw await this.explainOrderError(accountId, p.market, again);
+        }
+      }
+      if (
+        !feeBlockOf(e) &&
+        (venueErrorCode(e) === 'ORDER_OUTCOME_UNKNOWN' || (signed && classifyLegError(e, true) !== 'nothing'))
+      ) {
+        throw new PredictionOrderError((e as Error).message, 'ORDER_OUTCOME_UNKNOWN');
+      }
+      throw await this.explainOrderError(accountId, p.market, e);
+    }
+  }
+
+  /** Drops a quoted order the user backed out of. Kairos expires the action on its own. */
+  async predictionDiscardOrder(accountId: string, id: string): Promise<void> {
+    const p = this.pendingOrders.get(id);
+    if (p && p.accountId === accountId && !p.running) this.pendingOrders.delete(id);
   }
 
   private async resolveRoutedBuy(req: RoutedBuyRequest, canonical = false) {
@@ -2971,6 +3497,8 @@ export class WalletService {
     try {
       step = await kairos.startAction(cfg, acct.evmAddress, action, this.fetchFn);
     } catch (err) {
+      const block = feeBlockOf(err);
+      if (block) throw await this.feeBlocked(accountId, undefined, block);
       if (!routedOrderUnavailable(err)) throw err;
       if ((err as HttpError).status === 403 || (err as HttpError).status === 404) this.routedOrderOff.add(cfg.executionUrl);
       return { kind: 'wallet', note: (err as Error).message };
@@ -3019,7 +3547,10 @@ export class WalletService {
     } catch (err) {
       const result = err instanceof kairos.ActionFailedError ? (err.step.result as RoutedOrderResult | null) : null;
       if (result?.routed && Array.isArray(result.legs)) return toRouteExecution(result, pending.legs);
-      if (progress.signed.size && classifyLegError(err, true) !== 'nothing') {
+      const block = feeBlockOf(err);
+      if (block && !progress.signed.size) throw await this.feeBlocked(accountId, undefined, block);
+      // An earlier leg may be live even when this one was refused for fees.
+      if (progress.signed.size && (block || classifyLegError(err, true) !== 'nothing')) {
         throw new Error(`${(err as Error).message} Check your orders before buying again.`, { cause: err });
       }
       throw err;
@@ -3052,9 +3583,11 @@ export class WalletService {
       } catch (e) {
         const result = e instanceof kairos.ActionFailedError ? (e.step.result as RoutedOrderResult | null) : null;
         if (result?.routed && Array.isArray(result.legs)) return toRouteExecution(result, legs);
-        if (progress.signed.size && classifyLegError(e, true) !== 'nothing') {
+        if (progress.signed.size && (feeBlockOf(e) || classifyLegError(e, true) !== 'nothing')) {
           throw new PredictionOrderError((e as Error).message, 'ORDER_OUTCOME_UNKNOWN');
         }
+        const block = feeBlockOf(e);
+        if (block && !progress.signed.size) throw await this.feeBlocked(accountId, undefined, block);
         // Refused before anything was signed: route it here instead.
         if (signedAny || !routedOrderUnavailable(e)) throw e;
         if ((e as HttpError).status === 403 || (e as HttpError).status === 404) this.routedOrderOff.add(cfg.executionUrl);
@@ -3063,6 +3596,7 @@ export class WalletService {
 
     // The wallet routes it: one FAK order per venue, cheapest first.
     const results: RouteLegResult[] = [];
+    const feeBlocks: { venue: Venue; block: FeeBlock }[] = [];
     let carry = 0;
     let stop = false;
     for (const [i, l] of legs.entries()) {
@@ -3084,31 +3618,11 @@ export class WalletService {
           size: String(size),
           timeInForce: 'FAK',
         });
-        const filled = r.filledSize === null || r.filledSize === undefined ? undefined : Number(r.filledSize);
-        const avgPrice = r.avgPrice ? Number(r.avgPrice) : undefined;
-        if (isUnconfirmedOrder(r)) {
-          results.push({ venue, key: l.key, size, status: 'unknown', orderId: r.orderId, error: r.message ?? undefined });
-          stop = true;
-          continue;
-        }
-        if (r.final === false) {
-          // Still matching (Predict.fun always answers so): it may fill all of it, so nothing moves on.
-          results.push({ venue, key: l.key, size, status: 'working', filled, avgPrice, orderId: r.orderId });
-          carry = 0;
-          continue;
-        }
-        const got = filled ?? size;
-        carry = Math.max(0, size - got);
-        results.push({
-          venue,
-          key: l.key,
-          size,
-          status: got <= 0 ? 'failed' : carry > 1e-9 ? 'partial' : 'filled',
-          filled: got,
-          avgPrice,
-          orderId: r.orderId,
-          error: got <= 0 ? (r.message ?? 'Nothing filled') : undefined,
-        });
+        const leg = legFromOrder(venue, l.key, size, r);
+        results.push(leg);
+        if (leg.status === 'unknown') stop = true;
+        // A leg still working may fill all of it, so nothing moves on.
+        carry = leg.status === 'working' || leg.status === 'unknown' ? 0 : Math.max(0, size - (leg.filled ?? size));
       } catch (e) {
         const kind = classifyLegError(e);
         if (kind === 'refused' && !results.some((r) => r.filled)) throw e;
@@ -3118,8 +3632,9 @@ export class WalletService {
           size,
           status: kind === 'nothing' ? 'failed' : 'unknown',
           error: (e as Error).message,
-          errorCode: venueErrorCode(e),
+          errorCode: feeBlockOf(e) ? 'FEE_SETTLEMENT_REQUIRED' : venueErrorCode(e),
         });
+        if (feeBlockOf(e)) feeBlocks.push({ venue, block: feeBlockOf(e)! });
         if (kind === 'nothing') carry = size;
         else stop = true;
       }
@@ -3129,6 +3644,8 @@ export class WalletService {
       !results.some((r) => r.status === 'filled' || r.status === 'partial' || r.status === 'working' || r.status === 'unknown') &&
       !results.some(needsPolymarketReconnect)
     ) {
+      // Unpaid fees stopped it: say so, so the screen can offer to settle and retry.
+      if (feeBlocks.length) throw await this.feeBlocked(accountId, feeBlocks[0].venue, feeBlocks[0].block);
       throw new Error(`Nothing filled: ${results.map((r) => `${VENUE_INFO[r.venue].name}: ${r.error ?? r.status}`).join('; ')}`);
     }
     return { mode: 'wallet', legs: results, filled, uncertain: results.some((r) => r.status === 'unknown') };
@@ -3137,12 +3654,8 @@ export class WalletService {
   /** Kairos nodes where routedOrder answered "not enabled": the wallet routes there itself. */
   private readonly routedOrderOff = new Set<string>();
 
-  /** Places one order as given (no friendly rewording of errors: routing reads their codes). */
-  private async placeOrder(
-    accountId: string,
-    market: MarketDetail,
-    params: { marketId: string; outcome: string; side: 'buy' | 'sell'; price: string; size: string; timeInForce?: TimeInForce },
-  ): Promise<OrderResult> {
+  /** Checks an order against its market and builds what Kairos is asked to place. */
+  private async buildOrder(accountId: string, market: MarketDetail, params: OrderParams) {
     if (market.status !== 'open') throw new Error('This market is not open for trading');
     if (market.venue !== 'polymarket') {
       const status = await this.predictionStatus(accountId);
@@ -3177,6 +3690,12 @@ export class WalletService {
       timeInForce,
       clientOrderId: orderId(),
     };
+    return { order, token };
+  }
+
+  /** Places one order as given (no friendly rewording of errors: routing reads their codes). */
+  private async placeOrder(accountId: string, market: MarketDetail, params: OrderParams): Promise<OrderResult> {
+    const { order, token } = await this.buildOrder(accountId, market, params);
     let signed = false;
     try {
       return await this.runPredictionAction<OrderResult>(accountId, { type: 'order', ...order }, token.tokenId, undefined, {
@@ -3185,6 +3704,7 @@ export class WalletService {
         },
       });
     } catch (error) {
+      if (feeBlockOf(error)) throw error;
       if (venueErrorCode(error) === 'ORDER_OUTCOME_UNKNOWN' || (signed && classifyLegError(error, true) !== 'nothing')) {
         throw new PredictionOrderError((error as Error).message, 'ORDER_OUTCOME_UNKNOWN');
       }
@@ -3342,11 +3862,4 @@ function randomId(): string {
 /** A client order id every venue accepts: `0x` + 32 lowercase hex (Hyperliquid takes nothing else). */
 function orderId(): string {
   return `0x${bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)))}`;
-}
-
-/** The review formats the amount with these decimals, so they must be the asset's, not the server's word. */
-function checkFeeDecimals(settlement: FeeSettlement): void {
-  if (settlement.decimals !== FEE_DECIMALS[settlement.venue]) {
-    throw new UnsafeSigningRequestError('the fee settlement names the wrong number of decimals');
-  }
 }
