@@ -23,7 +23,7 @@ import {
   type FeeReview,
   type SettleState,
 } from '../../core/predictions/feeFlow';
-import type { PredictionOrderError } from '../../core/predictions/execution';
+import { PredictionOrderError } from '../../core/predictions/execution';
 import type { Venue } from '../../core/predictions/venues';
 import { explorerTxUrl } from '../../core/networks';
 import { api } from '../lib/api';
@@ -54,10 +54,42 @@ export function PredictionFees({ accountId }: { accountId: string }) {
 
 // ------------------------------------------------------------------ paying a settlement
 
+/** Paying on its own is capped per payment: a larger fee bill waits for an explicit Pay. */
+export const AUTO_PAY_MAX_USD = 100;
+/** After paying (or trying to) on its own, the next refusal for the same venue waits for the user. */
+const AUTO_SETTLE_COOLDOWN_MS = 10 * 60_000;
+const autoSettledAt = new Map<string, number>();
+const autoKey = (accountId: string, venue: FeeVenue) => `${accountId}|${venue}`;
+
+/** Whether a refused buy may settle on its own now: once per venue every ten minutes, so it can't loop. */
+export function autoSettleAllowed(accountId: string, venue: FeeVenue): boolean {
+  return Date.now() - (autoSettledAt.get(autoKey(accountId, venue)) ?? 0) > AUTO_SETTLE_COOLDOWN_MS;
+}
+
+export function markAutoSettled(accountId: string, venue: FeeVenue) {
+  autoSettledAt.set(autoKey(accountId, venue), Date.now());
+}
+
+/** Why a payment that could go through on its own waits for the user, if it does. */
+function waitsForUser(review: FeeReview, venue: FeeVenue, limitRaw: string | undefined): string | undefined {
+  const rail = FEE_RAILS[venue];
+  const amount = BigInt(review.settlement.amountRaw);
+  if (limitRaw === undefined) return 'manual';
+  if (review.treasuryChanged) return 'Kairos names a different fee address than your last payment. Check it, then pay.';
+  if (amount > BigInt(limitRaw)) {
+    return `This is more than the ${feeUsd(limitRaw, rail.decimals)} shown: fees from newer fills were added. Check it, then pay.`;
+  }
+  if (amount > BigInt(AUTO_PAY_MAX_USD) * 10n ** BigInt(rail.decimals)) {
+    return `Fee payments over $${AUTO_PAY_MAX_USD} wait for you. Check it, then pay.`;
+  }
+  return undefined;
+}
+
 /**
  * Drives one venue's fee payment: open, pay, then follow it until it's final. With `autoPayUpToRaw`
- * it pays on its own, as a second transaction the user doesn't approve, when nothing needs them and
- * the payment is at most what they were shown as owed; anything else waits for an explicit Pay.
+ * it pays on its own, as a second transaction the user doesn't approve, when nothing needs them, the
+ * payment is at most that amount (taken when the payment starts) and at most $100, and it pays the
+ * treasury this environment last paid. Anything else waits for an explicit Pay.
  */
 export function useSettlement(
   accountId: string,
@@ -83,13 +115,22 @@ export function useSettlement(
   onNothing.current = opts.onNothing;
   const autoLimit = useRef(opts.autoPayUpToRaw);
   autoLimit.current = opts.autoPayUpToRaw;
+  /** The limit as it stood when this payment started: later refreshes can't raise it. */
+  const [limitRaw, setLimitRaw] = useState<string | undefined>(undefined);
   /** The settlement already paid on its own: never twice without the user asking again. */
   const autoPaid = useRef<string | undefined>(undefined);
+  const failures = useRef(0);
+  const notFound = useRef(0);
+  const [pollError, setPollError] = useState<string>();
 
   const open = useCallback(async () => {
     if (inflight.current || busy(current.current)) return;
     inflight.current = true;
     autoPaid.current = undefined;
+    failures.current = 0;
+    notFound.current = 0;
+    setPollError(undefined);
+    setLimitRaw(autoLimit.current);
     dispatch({ type: 'open' });
     try {
       dispatch({ type: 'opened', result: await api.predictionFeeOpen(accountId, venue) });
@@ -123,18 +164,16 @@ export function useSettlement(
   }, [accountId, venue]);
 
   useEffect(() => {
-    if (state.phase !== 'review' || autoLimit.current === undefined) return;
+    if (state.phase !== 'review') return;
     const { settlement } = state.review;
     if (autoPaid.current === settlement.id || reviewProblem(state.review, venue)) return;
-    if (BigInt(settlement.amountRaw) > BigInt(autoLimit.current)) return;
+    if (waitsForUser(state.review, venue, limitRaw)) return;
     autoPaid.current = settlement.id;
     void approve();
-  }, [state, venue, approve]);
+  }, [state, venue, approve, limitRaw]);
 
   // Reading a settlement is what moves it forward: poll while it confirms. A failed read leaves the
   // payment as it was, so it reads again, more slowly, and says so after a few.
-  const failures = useRef(0);
-  const [pollError, setPollError] = useState<string>();
   useEffect(() => {
     if (!polling(state)) return;
     const id = state.settlement.id;
@@ -143,15 +182,19 @@ export function useSettlement(
         try {
           dispatch({ type: 'polled', settlement: await api.predictionFeeSettlement(accountId, id) });
           failures.current = 0;
+          notFound.current = 0;
           setPollError(undefined);
         } catch (e) {
-          const message = (e as Error).message;
-          if (/not found/i.test(message)) {
-            dispatch({ type: 'error', message: 'Kairos can’t find this payment for this wallet.', ended: 'failed' });
-            return;
+          // Twice "not found" from Kairos itself: the payment isn't this wallet's (or no longer exists).
+          if (e instanceof PredictionOrderError && e.code === 'FEE_SETTLEMENT_NOT_FOUND') {
+            notFound.current += 1;
+            if (notFound.current >= 2) {
+              dispatch({ type: 'error', message: e.message, ended: 'failed' });
+              return;
+            }
           }
           failures.current += 1;
-          if (failures.current >= 3) setPollError(message);
+          if (failures.current >= 3) setPollError((e as Error).message);
         }
         setTick((t) => t + 1);
       },
@@ -174,7 +217,9 @@ export function useSettlement(
     if (state.phase === 'nothing' || state.phase === 'failed' || state.phase === 'expired') invalidateAfterTrade(accountId);
   }, [accountId, state]);
 
-  return { state, open, approve, pollError: polling(state) ? pollError : undefined };
+  const waiting =
+    state.phase === 'review' && !reviewProblem(state.review, venue) ? waitsForUser(state.review, venue, limitRaw) : undefined;
+  return { state, open, approve, waiting, pollError: polling(state) ? pollError : undefined };
 }
 
 function Steps({ state }: { state: SettleState }) {
@@ -318,7 +363,7 @@ export function SettlePanel({
   confirmedNote?: string;
 }) {
   const { account, state: wallet } = useWallet();
-  const { state, open, approve, pollError } = useSettlement(accountId, venue, {
+  const { state, open, approve, waiting, pollError } = useSettlement(accountId, venue, {
     resume,
     onConfirmed,
     onNothing,
@@ -340,13 +385,10 @@ export function SettlePanel({
   const review = state.phase === 'review' || state.phase === 'paying' ? state.review : undefined;
   const problem = state.phase === 'review' ? reviewProblem(state.review, venue) : undefined;
   // Paid on its own unless something needs the user: then the review says what, and waits.
-  const needsUser = state.phase === 'review' && !problem;
-  const above = needsUser && autoPayUpToRaw !== undefined && BigInt(state.review.settlement.amountRaw) > BigInt(autoPayUpToRaw);
+  const needsUser = state.phase === 'review' && !problem && !!waiting;
   const amount = settlement ? feeUsd(settlement.amountRaw, rail.decimals) : undefined;
   const label = compact
-    ? state.phase === 'opening' ||
-      state.phase === 'paying' ||
-      (state.phase === 'review' && autoPayUpToRaw !== undefined && !problem && !above)
+    ? state.phase === 'opening' || state.phase === 'paying' || (state.phase === 'review' && !problem && !waiting)
       ? `Paying the fees you owe on ${rail.network} first…`
       : state.phase === 'submitted' || state.phase === 'confirming'
         ? `Paid ${amount}. Waiting for ${rail.network} to confirm it…`
@@ -372,11 +414,11 @@ export function SettlePanel({
         <ReviewRows settlement={settlement} review={review} venue={venue} wallet={account?.evmAddress} />
       )}
       {problem && <div className="notice">{problem}</div>}
-      {needsUser && (autoPayUpToRaw === undefined || above) && (
+      {needsUser && (
         <>
-          <div className="small muted">
-            {above
-              ? `This is more than the ${feeUsd(autoPayUpToRaw!, rail.decimals)} shown: fees from newer fills were added. Check it, then pay.`
+          <div className="small muted" data-testid="settle-waiting">
+            {waiting !== 'manual'
+              ? waiting
               : state.review.kind === 'signature'
                 ? 'You sign one transfer from your trading wallet. Kairos submits it and pays the gas.'
                 : `This wallet sends one ${rail.currency} transfer and pays the ${rail.gasSymbol} gas.`}
@@ -460,20 +502,27 @@ export function FeeBlockedNotice({
   const limit = rail && fee.thresholdRaw ? feeUsd(fee.thresholdRaw, rail.decimals) : undefined;
   const backstop =
     rail && fee.thresholdRaw && BigInt(fee.thresholdRaw) >= BigInt(MAX_FEE_DEBT_USD) * 10n ** BigInt(rail.decimals);
+  // On its own once per venue in ten minutes: a buy refused again right after waits for the user.
+  const [auto] = useState(() => !!venue && autoSettleAllowed(accountId, venue));
+  useEffect(() => {
+    if (auto && venue) markAutoSettled(accountId, venue);
+  }, [auto, accountId, venue]);
   return (
-    <div className="fee-blocked stack" style={{ gap: 8 }} data-testid="fee-blocked">
+    <div className="fee-blocked stack" style={{ gap: 8 }} data-testid="fee-blocked" data-auto={auto}>
       <div className="small muted">
         You owe {owed ?? 'unpaid'} in trading fees
-        {limit ? (backstop ? `, the most buys allow (${limit})` : `, past the ${limit} limit for buys`) : ''}, so the wallet pays
-        them first, as a separate payment from your order.
+        {limit ? (backstop ? `, the most buys allow (${limit})` : `, past the ${limit} limit for buys`) : ''}
+        {auto
+          ? ', so the wallet pays them first, as a separate payment from your order.'
+          : '. Kairos still refuses this buy after the last payment: pay what’s owed now, then the buy is asked for again.'}
       </div>
       {venue ? (
         <SettlePanel
           accountId={accountId}
           venue={venue}
           compact
-          autoOpen
-          autoPayUpToRaw={fee.owedRaw}
+          autoOpen={auto}
+          autoPayUpToRaw={auto ? fee.owedRaw : undefined}
           onConfirmed={() => onSettled()}
           onNothing={() => onSettled()}
           confirmedNote="Getting your quote again…"

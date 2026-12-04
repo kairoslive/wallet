@@ -123,10 +123,13 @@ export function parseEstimatedFee(raw: unknown): EstimatedFee | undefined {
   const f = raw as Record<string, unknown>;
   const amounts = [f.kairosFee, f.partnerFee, f.totalFee];
   if (!amounts.every((a) => typeof a === 'string' && DECIMAL.test(a))) return undefined;
-  if (typeof f.assetKey !== 'string' || !Number.isInteger(f.decimals)) return undefined;
+  // Amounts are in the venue's collateral: its decimals, and no finer than them.
+  const venue = venueOfAsset(f.assetKey);
+  if (!venue || f.decimals !== FEE_RAILS[venue].decimals) return undefined;
+  if (amounts.some((a) => ((a as string).split('.')[1] ?? '').length > FEE_RAILS[venue].decimals)) return undefined;
   const bps = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 10_000 ? (v as number) : undefined);
   return {
-    assetKey: f.assetKey,
+    assetKey: f.assetKey as string,
     decimals: f.decimals as number,
     kairosFee: f.kairosFee as string,
     partnerFee: f.partnerFee as string,
@@ -152,8 +155,8 @@ export const MAX_PLATFORM_FEE_BPS = 1000;
 
 export function checkFeeCeiling(fee: EstimatedFee | undefined, notional: number): void {
   if (!fee) return;
-  // Each fill's fee is rounded to $0.000001, so allow that much over.
-  if (Number(fee.totalFee) > (notional * MAX_PLATFORM_FEE_BPS) / 10_000 + 1e-6) {
+  // Allow for the signed amounts' rounding (a tenth of a percent) and the fee's own $0.000001.
+  if (Number(fee.totalFee) > ((notional * MAX_PLATFORM_FEE_BPS) / 10_000) * 1.001 + 1e-6) {
     throw new UnsafeSigningRequestError('the quoted fee is above the 10% platform maximum');
   }
   if (Math.abs(Number(fee.kairosFee) + Number(fee.partnerFee) - Number(fee.totalFee)) > 1e-6) {
@@ -313,8 +316,9 @@ const BATCH_TYPES: BatchTypedData['types'] = {
   ],
 };
 
-/** A settlement batch is signed for 30 minutes; a little more allows for clock skew. */
-const BATCH_MAX_SECONDS = 31 * 60 + 30;
+/** A settlement batch is signed for 30 minutes; the rest allows for a device clock running slow. */
+const BATCH_MAX_SECONDS = 40 * 60;
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 interface PaymentBase {
   venue: FeeVenue;
@@ -431,11 +435,12 @@ export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayme
     // Kairos signs batches for 30 minutes and refuses answers in the last 30 s; a longer-lived signature
     // would stay spendable after Kairos gives up on it.
     const now = Math.floor((ctx.now ?? Date.now()) / 1000);
+    const expires = typeof s.expiresAt === 'string' && RFC3339.test(s.expiresAt) ? Date.parse(s.expiresAt) / 1000 : NaN;
+    if (!Number.isFinite(expires)) fail('it has no valid deadline');
+    if (Math.abs(expires - Number(deadline)) > 120) fail('the batch deadline is not the settlement’s');
     if (Number(deadline) < now + 45) fail('the batch expires too soon to be paid; try again in a minute');
+    // Loose enough for a device clock some minutes off, tight enough that no signature outlives its settlement.
     if (Number(deadline) > now + BATCH_MAX_SECONDS) fail('the batch stays valid for longer than a settlement does');
-    if (s.expiresAt && Math.abs(Date.parse(s.expiresAt) / 1000 - Number(deadline)) > 120) {
-      fail('the batch deadline is not the settlement’s');
-    }
     const calls = message.calls;
     if (!Array.isArray(calls) || calls.length !== 1) fail('the batch must make exactly one call');
     const call = (calls as Record<string, unknown>[])[0];

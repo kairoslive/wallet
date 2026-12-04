@@ -67,7 +67,22 @@ const erc20 = [
 ] as const;
 
 /** An RPC in front of the local chain that refuses to send raw transactions, as an unreachable one would. */
-async function refusingRpc(upstream: string) {
+const refusingRpc = (upstream: string) =>
+  proxyRpc(upstream, (c) =>
+    c.method === 'eth_sendRawTransaction'
+      ? { jsonrpc: '2.0', id: c.id, error: { code: -32000, message: 'rpc unavailable' } }
+      : undefined,
+  );
+
+/** An RPC whose node lags: it doesn't know transactions the chain already mined. */
+const laggingRpc = (upstream: string) =>
+  proxyRpc(upstream, (c) =>
+    c.method === 'eth_getTransactionReceipt' || c.method === 'eth_getTransactionByHash'
+      ? { jsonrpc: '2.0', id: c.id, result: null }
+      : undefined,
+  );
+
+async function proxyRpc(upstream: string, answer: (call: { id: number; method: string }) => unknown) {
   const { createServer } = await import('node:http');
   const server = createServer((req, res) => {
     let body = '';
@@ -75,16 +90,16 @@ async function refusingRpc(upstream: string) {
     req.on('end', async () => {
       const calls = [JSON.parse(body)].flat() as { id: number; method: string }[];
       const answers = await Promise.all(
-        calls.map(async (c) =>
-          c.method === 'eth_sendRawTransaction'
-            ? { jsonrpc: '2.0', id: c.id, error: { code: -32000, message: 'rpc unavailable' } }
-            : (
-                await fetch(upstream, {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify(c),
-                })
-              ).json(),
+        calls.map(
+          async (c) =>
+            answer(c) ??
+            (
+              await fetch(upstream, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(c),
+              })
+            ).json(),
         ),
       );
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -227,7 +242,16 @@ describe('Predict.fun fee settlement on BNB Chain', () => {
           ) {
             return json({ error: 'signedTransaction is not this settlement’s transfer' }, 400);
           }
-          await chain().sendRawTransaction({ serializedTransaction: raw });
+          // Kairos binds the hash before broadcasting. Only a refusal meaning it can never be mined ends the
+          // settlement; any other (nonce too low, already known) leaves it submitted for reads to settle.
+          const refusal = await chain()
+            .sendRawTransaction({ serializedTransaction: raw })
+            .then(() => undefined)
+            .catch((e: Error) => e.message);
+          if (refusal && /insufficient funds|intrinsic gas/i.test(refusal)) {
+            Object.assign(s, { status: 'expired', failure: `the network refused the transaction: ${refusal}` });
+            return json({ error: `the network refused the transaction: ${refusal}; create a new settlement` }, 422);
+          }
           Object.assign(s, { status: 'submitted', transactionHash: keccak256(raw), walletRequest: null });
           return json(s);
         }
@@ -409,25 +433,54 @@ describe('Predict.fun fee settlement on BNB Chain', () => {
     await anvil.rpc('anvil_setStorageAt', [USDT, slot, `0x${(100n * E18).toString(16).padStart(64, '0')}`]);
   });
 
-  it('signs a new transfer when the saved one can never land, and still pays once', async () => {
+  it('never replaces a saved transfer on its own: Kairos ends that settlement, then one new transfer pays', async () => {
     await anvil.rpc('evm_setAutomine', [false]);
     const r = await review();
     answerOverride = () => new Response('{"error":"internal"}', { status: 500 });
     await expect(service.predictionFeePay(accountId, payment(r))).rejects.toThrow();
     answerOverride = undefined;
     const dead = answers[0].transactionHash as Hex;
-    // The node drops it, and another transaction from the wallet takes its nonce.
+    // The node drops it, and another transaction from the wallet takes its nonce: it can never land.
     await anvil.rpc('anvil_dropTransaction', [dead]);
     const owner = createWalletClient({ account: privateKeyToAccount(USER_KEY), transport: http(anvil.rpcUrl) });
     await owner.sendTransaction({ to: USER, value: 0n, nonce: parseTransaction(await savedRaw(dead)).nonce, chain: null });
     await anvil.rpc('evm_mine');
     await anvil.rpc('evm_setAutomine', [true]);
 
+    // The wallet can't prove that from its own RPC, so it reports those same bytes, nothing new.
     const again = await review();
-    expect(again).toMatchObject({ settlement: { id: r.settlement.id }, resuming: false });
+    expect(again).toMatchObject({ settlement: { id: r.settlement.id }, resuming: true });
     await expect(service.predictionFeePay(accountId, payment(again))).resolves.toMatchObject({ status: 'submitted' });
-    expect(answers[1].transactionHash).not.toBe(dead);
+    expect(keccak256(answers[1].signedTransaction as Hex)).toBe(dead);
+    expect((await treasuryBalance()) - paidBefore).toBe(0n);
+
+    // An hour on, Kairos expires the hash it never saw; the next settlement is paid once.
+    settlements.find((s) => s.id === r.settlement.id)!.status = 'expired';
+    const fresh = await review();
+    expect(fresh.settlement.id).not.toBe(r.settlement.id);
+    await expect(service.predictionFeePay(accountId, payment(fresh))).resolves.toMatchObject({ status: 'submitted' });
     expect((await treasuryBalance()) - paidBefore).toBe(AMOUNT);
+  });
+
+  it('never pays twice behind an RPC that lags on receipts', async () => {
+    const r = await review();
+    answerOverride = () => new Response('{"error":"internal"}', { status: 500 });
+    await expect(service.predictionFeePay(accountId, payment(r))).rejects.toThrow();
+    answerOverride = undefined;
+    // The transfer landed; the wallet's RPC now says it knows nothing about it.
+    const lagging = await laggingRpc(anvil.rpcUrl);
+    const bsc = (await service.getSettings()).networks.find((n) => n.id === 'bsc') as EvmNetwork;
+    try {
+      await service.upsertNetwork({ ...bsc, rpcUrl: lagging.url });
+      const again = await review();
+      expect(again).toMatchObject({ resuming: true });
+      await expect(service.predictionFeePay(accountId, payment(again))).resolves.toMatchObject({ status: 'submitted' });
+      await expect(service.predictionFeeSettlement(accountId, r.settlement.id)).resolves.toMatchObject({ status: 'confirmed' });
+      expect((await treasuryBalance()) - paidBefore).toBe(AMOUNT);
+    } finally {
+      await service.upsertNetwork({ ...bsc, rpcUrl: anvil.rpcUrl });
+      lagging.close();
+    }
   });
 
   it('hands the signed transfer to Kairos when the wallet’s RPC can’t send it', async () => {

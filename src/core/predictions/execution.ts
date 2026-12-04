@@ -84,7 +84,9 @@ export type PredictionErrorCode =
   /** A buy refused until the wallet settles its trading fees; `fee` says what's owed. */
   | 'FEE_SETTLEMENT_REQUIRED'
   /** The fee terms the user saw can't be honoured: nothing was placed. Quote again and ask again. */
-  | 'FEE_QUOTE_STALE';
+  | 'FEE_QUOTE_STALE'
+  /** Kairos has no such fee settlement for this wallet. */
+  | 'FEE_SETTLEMENT_NOT_FOUND';
 
 export class PredictionOrderError extends Error {
   constructor(

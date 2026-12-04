@@ -108,6 +108,12 @@ function polySettlement(o: Partial<FeeSettlement> = {}, doc: unknown = batchDoc(
   };
 }
 
+/** A batch and settlement that expire together, `seconds` from now. */
+function expiringIn(seconds: number) {
+  const deadline = Math.floor(Date.now() / 1000) + seconds;
+  return polySettlement({ expiresAt: new Date(deadline * 1000).toISOString() }, batchDoc({ deadline: String(deadline) }));
+}
+
 const AMOUNT_18 = '5000000000000000000';
 function transferTx(o: Record<string, unknown> = {}) {
   return { from: USER, to: USDT, value: '0x0', data: transferData(TREASURY, BigInt(AMOUNT_18)), chainId: '0x38', ...o };
@@ -193,21 +199,20 @@ describe('verifySettlement: a Polymarket deposit-wallet batch', () => {
       'another chain',
     ],
     ['is signed by another address', () => polySettlement({}, batchDoc(), ATTACKER), 'another signer'],
-    ['already expired', () => polySettlement({}, batchDoc({ deadline: '1000' })), 'expires too soon'],
-    [
-      'expires before Kairos would still take the answer',
-      () => polySettlement({}, batchDoc({ deadline: String(Math.floor(Date.now() / 1000) + 10) })),
-      'expires too soon',
-    ],
-    [
-      'stays valid far longer than a settlement',
-      () => polySettlement({ expiresAt: null }, batchDoc({ deadline: (2n ** 255n).toString() })),
-      'longer than a settlement',
-    ],
+    ['already expired', () => expiringIn(-60), 'expires too soon'],
+    ['expires before Kairos would still take the answer', () => expiringIn(10), 'expires too soon'],
+    ['stays valid far longer than a settlement', () => expiringIn(2 * 3600), 'longer than a settlement'],
+    ['stays valid forever', () => polySettlement({}, batchDoc({ deadline: (2n ** 255n).toString() })), 'not the settlement’s'],
     [
       'has a deadline other than the settlement’s',
       () => polySettlement({ expiresAt: new Date(Date.now() + 600_000).toISOString() }),
       'not the settlement’s',
+    ],
+    ['has no expiry', () => polySettlement({ expiresAt: null }), 'no valid deadline'],
+    [
+      'has an expiry with no time zone',
+      () => polySettlement({ expiresAt: new Date(Date.now() + 1_800_000).toISOString().replace(/\.\d+Z$/, '') }),
+      'no valid deadline',
     ],
     ['declares extra types', () => polySettlement({}, batchDoc({ extraType: true })), 'other types'],
     [
@@ -237,6 +242,12 @@ describe('verifySettlement: a Polymarket deposit-wallet batch', () => {
     ],
   ])('refuses a batch that %s', (_name, make, reason) => {
     expect(() => verifySettlement(make(), polyCtx)).toThrow(reason);
+  });
+
+  it('accepts a batch from a device whose clock runs minutes slow or fast', () => {
+    const s = polySettlement();
+    expect(() => verifySettlement(s, { ...polyCtx, now: Date.now() - 5 * 60_000 })).not.toThrow();
+    expect(() => verifySettlement(s, { ...polyCtx, now: Date.now() + 5 * 60_000 })).not.toThrow();
   });
 
   it('refuses a signature for a venue paid by transaction', () => {
@@ -360,6 +371,10 @@ describe('fee refusals and quotes', () => {
     expect(sameEstimatedFee(fee, parseEstimatedFee({ ...raw, totalFee: '0.03750' }))).toBe(true);
     expect(sameEstimatedFee(fee, parseEstimatedFee({ ...raw, partnerFee: '0.02', totalFee: '0.045' }))).toBe(false);
     expect(parseEstimatedFee({ ...raw, totalFee: '-1' })).toBeUndefined();
+    // Amounts are in the collateral's own units: its decimals, and no finer.
+    expect(parseEstimatedFee({ ...raw, decimals: 18 })).toBeUndefined();
+    expect(parseEstimatedFee({ ...raw, kairosFee: '0.0000005' })).toBeUndefined();
+    expect(parseEstimatedFee({ ...raw, assetKey: 'evm:1:0xdead' })).toBeUndefined();
     expect(parseEstimatedFee(null)).toBeUndefined();
     expect(sameEstimatedFee(undefined, undefined)).toBe(true);
     expect(sameEstimatedFee(fee, undefined)).toBe(false);
@@ -761,6 +776,45 @@ describe('WalletService trading fees', () => {
       const service = await wallet(() => ({ venues: [{ ...row, owedRaw }] }));
       await expect(service.predictionFees(service.accountId)).rejects.toThrow('cannot read');
     }
+  });
+
+  it('flags a treasury other than the one this environment last paid', async () => {
+    let status = polySettlement();
+    const service = await wallet((c) => {
+      if (c.path.endsWith('/answer')) {
+        status = { ...status, status: 'submitted', walletRequest: null };
+        return status;
+      }
+      return status;
+    });
+    await expect(service.predictionFeeOpen(service.accountId, 'polymarket')).resolves.toMatchObject({
+      review: { treasuryChanged: false },
+    });
+    await service.predictionFeePay(service.accountId, pay);
+    // The next settlement pays somewhere else: the review says so, and nothing pays it on its own.
+    const moved = '0x4444444444444444444444444444444444444444';
+    status = polySettlement({ id: ID2, treasury: moved }, batchDoc({ calls: payCall(transferData(moved, 12_500_000n)) }));
+    await expect(service.predictionFeeOpen(service.accountId, 'polymarket')).resolves.toMatchObject({
+      review: { treasuryChanged: true },
+    });
+    status = polySettlement({ id: ID2 });
+    await expect(service.predictionFeeOpen(service.accountId, 'polymarket')).resolves.toMatchObject({
+      review: { treasuryChanged: false },
+    });
+  });
+
+  it('refuses an answer for another payment', async () => {
+    const service = await wallet((c) =>
+      c.path.endsWith('/answer') ? { ...polySettlement({ id: ID2 }), status: 'submitted' } : polySettlement(),
+    );
+    await expect(service.predictionFeePay(service.accountId, pay)).rejects.toThrow('another payment');
+  });
+
+  it('reads Kairos not knowing a settlement as its own error', async () => {
+    const service = await wallet(() => ({ __status: 404, error: 'fee settlement not found' }));
+    await expect(service.predictionFeeSettlement(service.accountId, ID)).rejects.toMatchObject({
+      code: 'FEE_SETTLEMENT_NOT_FOUND',
+    });
   });
 
   it('reports what the trading wallet holds, so the review can say what is missing', async () => {

@@ -18,6 +18,8 @@ export interface FeeReview {
   resuming: boolean;
   /** The collateral the paying wallet holds (base units), when it could be read. */
   balanceRaw?: string;
+  /** It pays another treasury than this environment's last fee payment did. */
+  treasuryChanged?: boolean;
 }
 
 export type FeeOpenResult =
