@@ -13,7 +13,7 @@ import {
   type RouteLegResult,
   type RoutedBuyRequest,
 } from '../../core/predictions/execution';
-import type { EstimatedFee } from '../../core/predictions/fees';
+import { addFees, type EstimatedFee } from '../../core/predictions/fees';
 import { EstimatedFeeRows, FeeBlockedNotice } from '../components/PredictionFees';
 import type { MarketDetail, ResolutionEvent, TimeInForce, TradingStatus } from '../../core/predictions/types';
 import { VENUE_INFO, type Venue } from '../../core/predictions/venues';
@@ -1560,17 +1560,7 @@ const REVIEW_NOTE: Record<Extract<OrderConfirmation, { kind: 'review' }>['reason
 
 /** Several quotes' fees as one: what all of them add to the fee balance. */
 function sumFees(quotes: (OrderQuote | undefined)[]): EstimatedFee | undefined {
-  const fees = quotes.map((q) => q?.estimatedFee).filter((f): f is EstimatedFee => !!f);
-  if (!fees.length) return undefined;
-  const add = (k: 'kairosFee' | 'partnerFee' | 'totalFee') => String(fees.reduce((s, f) => s + Number(f[k]), 0));
-  const bps = fees.map((f) => f.maxFeeBps).filter((b): b is number => b !== undefined);
-  return {
-    ...fees[0],
-    kairosFee: add('kairosFee'),
-    partnerFee: add('partnerFee'),
-    totalFee: add('totalFee'),
-    maxFeeBps: bps.length === fees.length ? Math.max(...bps) : undefined,
-  };
+  return addFees(quotes.map((q) => q?.estimatedFee).filter((f): f is EstimatedFee => !!f));
 }
 
 /**
@@ -1719,6 +1709,7 @@ function OrderSheet({
           // Nothing was signed for this order: show its fee and ask again, from this order on.
           quoted.replace(i, r.quote);
           setNote(REVIEW_NOTE[r.reason]);
+          applyTrade(accountId, applied);
           return;
         }
         const filled = r.result.filledSize ? Number(r.result.filledSize) : undefined;

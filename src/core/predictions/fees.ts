@@ -1,5 +1,5 @@
 import { getAddress, isAddress, type Hex } from 'viem';
-import { formatUnits } from '../format';
+import { formatUnits, parseUnits } from '../format';
 import { HttpError } from '../http';
 import { BSC_USDT_ADDRESS, PUSD_ADDRESS, UnsafeSigningRequestError } from './verify';
 
@@ -136,6 +136,51 @@ export function parseEstimatedFee(raw: unknown): EstimatedFee | undefined {
   };
 }
 
+/**
+ * A step's fee: nothing when Kairos sent none (the order isn't billed), refused when it sent one the
+ * wallet can't read, since showing "no fee" for a billed order would mislead.
+ */
+export function stepFee(step: { estimatedFee?: unknown }): EstimatedFee | undefined {
+  if (step.estimatedFee === undefined || step.estimatedFee === null) return undefined;
+  const fee = parseEstimatedFee(step.estimatedFee);
+  if (!fee) throw new UnsafeSigningRequestError('Kairos sent a fee estimate the wallet cannot read');
+  return fee;
+}
+
+/** Kairos's fee plus the partner's is at most 10% of what fills: refuse to sign an estimate above that. */
+export const MAX_PLATFORM_FEE_BPS = 1000;
+
+export function checkFeeCeiling(fee: EstimatedFee | undefined, notional: number): void {
+  if (!fee) return;
+  // Each fill's fee is rounded to $0.000001, so allow that much over.
+  if (Number(fee.totalFee) > (notional * MAX_PLATFORM_FEE_BPS) / 10_000 + 1e-6) {
+    throw new UnsafeSigningRequestError('the quoted fee is above the 10% platform maximum');
+  }
+  if (Math.abs(Number(fee.kairosFee) + Number(fee.partnerFee) - Number(fee.totalFee)) > 1e-6) {
+    throw new UnsafeSigningRequestError('the quoted fee parts do not add up');
+  }
+}
+
+/** Fees added exactly, in the collateral's own units, so sums never show float noise. */
+export function addFees(fees: EstimatedFee[]): EstimatedFee | undefined {
+  if (!fees.length) return undefined;
+  const decimals = Math.max(...fees.map((f) => f.decimals));
+  const sum = (k: 'kairosFee' | 'partnerFee' | 'totalFee') =>
+    formatUnits(
+      fees.reduce((s, f) => s + parseUnits(f[k], decimals), 0n),
+      decimals,
+    );
+  const bps = fees.map((f) => f.maxFeeBps).filter((b): b is number => b !== undefined);
+  return {
+    ...fees[0],
+    decimals,
+    kairosFee: sum('kairosFee'),
+    partnerFee: sum('partnerFee'),
+    totalFee: sum('totalFee'),
+    maxFeeBps: bps.length === fees.length ? Math.max(...bps) : undefined,
+  };
+}
+
 export function sameEstimatedFee(a: EstimatedFee | undefined, b: EstimatedFee | undefined): boolean {
   if (!a || !b) return a === b;
   const n = (v: string) => Number(v);
@@ -253,6 +298,24 @@ export interface BatchTypedData {
   message: { wallet: Hex; nonce: bigint; deadline: bigint; calls: { target: Hex; value: bigint; data: Hex }[] };
 }
 
+/** The deposit wallet's batch types; what's signed uses these, never the server's copy. */
+const BATCH_TYPES: BatchTypedData['types'] = {
+  Batch: [
+    { name: 'wallet', type: 'address' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint256' },
+    { name: 'calls', type: 'Call[]' },
+  ],
+  Call: [
+    { name: 'target', type: 'address' },
+    { name: 'value', type: 'uint256' },
+    { name: 'data', type: 'bytes' },
+  ],
+};
+
+/** A settlement batch is signed for 30 minutes; a little more allows for clock skew. */
+const BATCH_MAX_SECONDS = 31 * 60 + 30;
+
 interface PaymentBase {
   venue: FeeVenue;
   chainId: number;
@@ -283,10 +346,15 @@ const uint = (v: unknown): bigint | undefined => {
   if (typeof v !== 'string' || !/^(0x[0-9a-fA-F]{1,64}|\d{1,78})$/.test(v)) return undefined;
   return BigInt(v);
 };
+/** A declared type's fields, exactly, as `[name, type]` pairs. */
 const fields = (list: unknown) =>
-  Array.isArray(list)
-    ? list.map((f: { name?: unknown; type?: unknown }) => `${String(f?.name)}:${String(f?.type)}`).join(' ')
-    : '';
+  Array.isArray(list) ? JSON.stringify(list.map((f: { name?: unknown; type?: unknown }) => [f?.name, f?.type])) : '';
+const DOMAIN_TYPE = [
+  { name: 'name', type: 'string' },
+  { name: 'version', type: 'string' },
+  { name: 'chainId', type: 'uint256' },
+  { name: 'verifyingContract', type: 'address' },
+];
 
 /**
  * Checks a settlement awaiting the wallet and returns exactly what to sign or send. Refuses anything
@@ -343,14 +411,11 @@ export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayme
     const message = (doc.message ?? {}) as Record<string, unknown>;
     if (doc.primaryType !== 'Batch') fail('it is not a deposit-wallet batch');
     if (Object.keys(types).some((t) => !['EIP712Domain', 'Batch', 'Call'].includes(t))) fail('it declares other types');
-    if (fields(types.Batch) !== 'wallet:address nonce:uint256 deadline:uint256 calls:Call[]')
-      fail('the batch type is not the expected one');
-    if (fields(types.Call) !== 'target:address value:uint256 data:bytes') fail('the call type is not the expected one');
-    if (
-      types.EIP712Domain !== undefined &&
-      fields(types.EIP712Domain) !== 'name:string version:string chainId:uint256 verifyingContract:address'
-    )
+    if (fields(types.Batch) !== fields(BATCH_TYPES.Batch)) fail('the batch type is not the expected one');
+    if (fields(types.Call) !== fields(BATCH_TYPES.Call)) fail('the call type is not the expected one');
+    if (types.EIP712Domain !== undefined && fields(types.EIP712Domain) !== fields(DOMAIN_TYPE)) {
       fail('the domain type is not the expected one');
+    }
     if (
       domain.name !== 'DepositWallet' ||
       domain.version !== '1' ||
@@ -363,7 +428,14 @@ export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayme
     const nonce = uint(message.nonce);
     const deadline = uint(message.deadline);
     if (nonce === undefined || deadline === undefined) fail('the batch has no nonce or deadline');
-    if (Number(deadline) * 1000 <= (ctx.now ?? Date.now())) fail('the batch has already expired');
+    // Kairos signs batches for 30 minutes and refuses answers in the last 30 s; a longer-lived signature
+    // would stay spendable after Kairos gives up on it.
+    const now = Math.floor((ctx.now ?? Date.now()) / 1000);
+    if (Number(deadline) < now + 45) fail('the batch expires too soon to be paid; try again in a minute');
+    if (Number(deadline) > now + BATCH_MAX_SECONDS) fail('the batch stays valid for longer than a settlement does');
+    if (s.expiresAt && Math.abs(Date.parse(s.expiresAt) / 1000 - Number(deadline)) > 120) {
+      fail('the batch deadline is not the settlement’s');
+    }
     const calls = message.calls;
     if (!Array.isArray(calls) || calls.length !== 1) fail('the batch must make exactly one call');
     const call = (calls as Record<string, unknown>[])[0];
@@ -378,10 +450,7 @@ export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayme
       deadline: Number(deadline),
       typedData: {
         domain: { name: 'DepositWallet', version: '1', chainId: rail.chainId, verifyingContract: getAddress(s.holdingWallet) },
-        types: {
-          Batch: types.Batch as BatchTypedData['types']['Batch'],
-          Call: types.Call as BatchTypedData['types']['Call'],
-        },
+        types: BATCH_TYPES,
         primaryType: 'Batch',
         message: {
           wallet: getAddress(s.holdingWallet),

@@ -505,22 +505,19 @@ test('shows what is owed per network, against the limit that stops buys', async 
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees.png`, fullPage: true });
 });
 
-test('settles Polygon fees with one signature from the trading wallet', async ({ openWallet }) => {
+test('settles Polygon fees in one click, with one signature from the trading wallet', async ({ openWallet }) => {
   const page = await setUp(openWallet);
   await go(page, '/predict/fees');
   const card = page.getByTestId('fee-venue-polymarket');
   await card.getByTestId('settle-polymarket').click();
 
-  const review = card.getByTestId('settle-review');
-  await expect(review).toContainText('10.42 pUSD · $10.42');
-  await expect(review).toContainText('Your trading wallet');
-  await expect(review).toContainText('None, Kairos pays it');
+  // No second click: it signs, submits and confirms, and shows what it paid to whom.
+  await expect(card.getByTestId('settle-panel')).toHaveAttribute('data-phase', /submitted|confirming/, { timeout: 20_000 });
+  const receipt = card.getByTestId('settle-review');
+  await expect(receipt).toContainText('10.42 pUSD · $10.42');
+  await expect(receipt).toContainText('Your trading wallet');
+  await expect(receipt).toContainText('None, Kairos pays it');
   await expect(card.getByTestId('settle-treasury')).toHaveAttribute('title', TREASURY);
-  await expect(card.getByRole('status')).toContainText('Waiting for your approval');
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-settle-review.png`, fullPage: true });
-
-  await card.getByTestId('settle-approve').click();
-  await expect(card.getByTestId('settle-panel')).toHaveAttribute('data-phase', /submitted|confirming/);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-settle-confirming.png`, fullPage: true });
   await expect(card.getByTestId('settle-confirmed')).toContainText('Paid $10.42 in trading fees', { timeout: 20_000 });
   // The stand-in only confirms a signature by the wallet over exactly its batch.
@@ -529,7 +526,7 @@ test('settles Polygon fees with one signature from the trading wallet', async ({
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-settle-confirmed.png`, fullPage: true });
 });
 
-test('settles BNB Chain fees by sending the USDT transfer from the wallet', async ({ openWallet }) => {
+test('settles BNB Chain fees in one click by sending the USDT transfer from the wallet', async ({ openWallet }) => {
   const chain = createPublicClient({ transport: http(anvil.rpcUrl) });
   const before = await chain.readContract({ address: USDT, abi: erc20, functionName: 'balanceOf', args: [TREASURY] });
   const page = await setUp(openWallet);
@@ -537,13 +534,11 @@ test('settles BNB Chain fees by sending the USDT transfer from the wallet', asyn
   const card = page.getByTestId('fee-venue-predictfun');
   await card.getByTestId('settle-predictfun').click();
 
-  const review = card.getByTestId('settle-review');
-  await expect(review).toContainText('3 USDT · $3.00');
-  await expect(review).toContainText('This wallet');
-  await expect(review).toContainText(/Up to [\d.]+ BNB/);
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-settle-bnb.png`, fullPage: true });
-  await card.getByTestId('settle-approve').click();
   await expect(card.getByTestId('settle-confirmed')).toContainText('Paid $3.00 in trading fees', { timeout: 20_000 });
+  const receipt = card.getByTestId('settle-review');
+  await expect(receipt).toContainText('3 USDT · $3.00');
+  await expect(receipt).toContainText('This wallet');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-settle-bnb.png`, fullPage: true });
 
   const paid = settlements[0];
   const tx = await chain.getTransaction({ hash: paid.transactionHash as Hex });
@@ -553,7 +548,9 @@ test('settles BNB Chain fees by sending the USDT transfer from the wallet', asyn
   );
 });
 
-test('settles and retries a buy refused for unpaid fees, showing the fee before signing', async ({ openWallet }) => {
+test('pays the fees by itself when a buy is refused for them, then shows the buy’s fee before signing', async ({
+  openWallet,
+}) => {
   blockBuys = true;
   const page = await setUp(openWallet);
   await go(page, `/predict/market?id=${MARKET_ID}`);
@@ -563,26 +560,17 @@ test('settles and retries a buy refused for unpaid fees, showing the fee before 
   await page.locator('#trade-amount').fill('5');
   await page.getByTestId('review-order').click();
 
-  const blocked = page.getByTestId('fee-blocked');
-  await expect(blocked).toContainText('You owe $10.42 in fees; settle to keep buying.', { timeout: 20_000 });
-  await expect(blocked).toContainText('Buys on Polygon stop at $10.00 owed');
-  await expect(page.getByTestId('place-order')).toHaveCount(0);
-  if (SHOTS) {
-    await page.waitForTimeout(500);
-    await page.screenshot({ path: `${SHOTS}/fees-blocked-buy.png` });
-  }
-
-  await blocked.getByTestId('settle-and-retry').click();
-  await expect(blocked.getByTestId('settle-review')).toContainText('10.42 pUSD');
-  await blocked.getByTestId('settle-approve').click();
-
-  // Confirmed: the buy is asked for again, and its fee shows before anything is signed.
+  // The refusal is paid off as a second payment, with no click, and the buy is asked for again once.
+  await expect(page.getByTestId('fee-blocked')).toContainText('You owe $10.42 in trading fees', { timeout: 20_000 });
+  await expect(page.getByTestId('fee-blocked').getByTestId('settle-approve')).toHaveCount(0);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-blocked-buy.png` });
   const fee = page.getByTestId('estimated-fee');
-  await expect(fee).toContainText('Kairos fee$0.025', { timeout: 20_000 });
+  await expect(fee).toContainText('Kairos fee$0.025', { timeout: 30_000 });
   await expect(fee).toContainText('Partner fee$0.0125');
   await expect(page.getByTestId('estimated-fee-total')).toHaveText('$0.0375');
   await expect(fee).toContainText('never more than 0.75% of what fills');
   await expect(page.getByTestId('fee-blocked')).toHaveCount(0);
+  expect(settlements.map((s) => s.status)).toEqual(['confirmed']);
   expect(orderSignatures).toBe(0);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-order-review.png` });
 
@@ -591,13 +579,28 @@ test('settles and retries a buy refused for unpaid fees, showing the fee before 
   expect(orderSignatures).toBe(1);
 });
 
+test('asks before paying more than it showed', async ({ openWallet }) => {
+  const page = await setUp(openWallet);
+  await go(page, '/predict/fees');
+  const card = page.getByTestId('fee-venue-polymarket');
+  await expect(card.getByTestId('fee-owed')).toContainText('$10.42');
+  // A fill lands after the screen loaded: the settlement freezes the larger balance.
+  owed.polymarket = 12_420_000n;
+  await card.getByTestId('settle-polymarket').click();
+
+  await expect(card.getByTestId('settle-approve')).toHaveText('Pay $12.42', { timeout: 20_000 });
+  await expect(card).toContainText('This is more than the $10.42 shown: fees from newer fills were added.');
+  expect(settlements.map((s) => s.status)).toEqual(['awaiting_signature']);
+  await card.getByTestId('settle-approve').click();
+  await expect(card.getByTestId('settle-confirmed')).toContainText('Paid $12.42', { timeout: 20_000 });
+});
+
 test('offers a fresh payment when a settlement expires', async ({ openWallet }) => {
   expireNextAnswer = true;
   const page = await setUp(openWallet);
   await go(page, '/predict/fees');
   const card = page.getByTestId('fee-venue-polymarket');
   await card.getByTestId('settle-polymarket').click();
-  await card.getByTestId('settle-approve').click();
 
   await expect(card.getByTestId('settle-problem')).toHaveText('This payment expired. The batch deadline passed unsigned.', {
     timeout: 20_000,
@@ -605,8 +608,6 @@ test('offers a fresh payment when a settlement expires', async ({ openWallet }) 
   await expect(card.getByTestId('settle-panel')).toHaveAttribute('data-phase', 'expired');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-settle-expired.png`, fullPage: true });
   await card.getByTestId('settle-retry').click();
-  await expect(card.getByRole('status')).toContainText('Waiting for your approval');
-  await card.getByTestId('settle-approve').click();
   await expect(card.getByTestId('settle-confirmed')).toBeVisible({ timeout: 20_000 });
   expect(settlements.map((s) => s.status)).toEqual(['expired', 'confirmed']);
 });

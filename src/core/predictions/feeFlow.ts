@@ -55,8 +55,8 @@ export type SettleEvent =
   | { type: 'approve' }
   | { type: 'paid'; settlement: FeeSettlement }
   | { type: 'polled'; settlement: FeeSettlement }
-  /** `expired`: Kairos ended the settlement (a 410, or a 422 on a signed transaction). */
-  | { type: 'error'; message: string; ended?: 'expired' };
+  /** `ended`: the settlement is over (a 410, or no longer this wallet’s): open a fresh one. */
+  | { type: 'error'; message: string; ended?: 'expired' | 'failed' };
 
 export const IDLE: SettleState = { phase: 'idle' };
 
@@ -107,9 +107,7 @@ export function settleStep(state: SettleState, event: SettleEvent): SettleState 
       return follow(event.settlement, false);
     }
     case 'error':
-      if (event.ended === 'expired') {
-        return { phase: 'expired', settlement: currentSettlement(state), message: event.message };
-      }
+      if (event.ended) return { phase: event.ended, settlement: currentSettlement(state), message: event.message };
       // A failed read while confirming leaves the payment as it was: keep following it.
       if (state.phase === 'submitted' || state.phase === 'confirming') return state;
       return { phase: 'error', message: event.message, review: 'review' in state ? state.review : undefined };
@@ -132,7 +130,7 @@ export function canRetry(state: SettleState): boolean {
 }
 
 /** The four steps the screen shows, and where the payment is. */
-export const SETTLE_STEPS = ['Open', 'Approve', 'Submit', 'Confirm'] as const;
+export const SETTLE_STEPS = ['Open', 'Check', 'Pay', 'Confirm'] as const;
 
 export function settleProgress(state: SettleState): { step: number; done: boolean; label: string } {
   switch (state.phase) {
@@ -165,6 +163,6 @@ export function settleProgress(state: SettleState): { step: number; done: boolea
     case 'nothing':
       return { step: -1, done: true, label: 'Nothing to pay' };
     case 'error':
-      return { step: state.review ? 2 : 0, done: false, label: 'Payment not sent' };
+      return { step: state.review ? 2 : 0, done: false, label: 'Payment didn’t finish' };
   }
 }

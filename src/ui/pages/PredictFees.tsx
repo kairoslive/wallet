@@ -24,7 +24,8 @@ export function PredictFees() {
         )}
         <ErrorNote error={fees.error} />
         {fees.data && !fees.data.venues.length && <Empty title="No trading fees">Fees show here once your orders fill.</Empty>}
-        {accountId && fees.data?.venues.map((row) => <FeeVenueCard key={row.venue} accountId={accountId} row={row} />)}
+        {accountId &&
+          fees.data?.venues.map((row) => <FeeVenueCard key={`${accountId}:${row.venue}`} accountId={accountId} row={row} />)}
       </div>
     </div>
   );

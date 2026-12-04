@@ -13,7 +13,7 @@ import {
   type RequestOptions,
   type WalletStatus,
 } from '@kairos.trade/sdk';
-import { keccak256, type Hex, type TransactionRequest } from 'viem';
+import { keccak256, parseTransaction, type Hex, type TransactionRequest } from 'viem';
 import { PublicKey, type Keypair } from '@solana/web3.js';
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import {
@@ -98,8 +98,9 @@ import {
   isFeeQuoteStale,
   isFeeVenue,
   nothingOwed,
-  parseEstimatedFee,
   sameEstimatedFee,
+  checkFeeCeiling,
+  stepFee,
   venueOfAsset,
   verifySettlement,
   feeUsd as feeDollars,
@@ -110,7 +111,7 @@ import {
   type FeeVenue,
   type VenueFees,
 } from '../predictions/fees';
-import type { FeeOpenResult, FeeReview } from '../predictions/feeFlow';
+import type { FeeOpenResult } from '../predictions/feeFlow';
 import {
   ARBITRUM_USDC,
   HYPERLIQUID_BRIDGE,
@@ -275,6 +276,24 @@ class FeeReviewNeeded extends Error {
 }
 
 /** Whether a step asks for the order signature itself, rather than setup that comes first. */
+/** A chain error in plain words: viem's short message, without the RPC URL or the raw transaction. */
+function chainError(e: unknown): Error {
+  const short = (e as { shortMessage?: unknown })?.shortMessage;
+  const text = typeof short === 'string' && short ? short : (e as Error)?.message || 'The network refused the payment.';
+  return new Error(text.split('\n')[0].replace(/https?:\/\/\S+/g, 'the RPC'), { cause: e });
+}
+
+/** A signed fee transfer that can never land: unmined, unknown to the node, and its nonce already used. */
+async function feeTxDead(network: EvmNetwork, wallet: string, tx: StoredFeeTx): Promise<boolean> {
+  try {
+    if ((await evm.getTxStatus(network, tx.hash)) !== 'pending' || (await evm.txKnown(network, tx.hash))) return false;
+    const used = await evm.publicClient(network).getTransactionCount({ address: wallet as Hex, blockTag: 'latest' });
+    return used > (parseTransaction(tx.raw).nonce ?? Number.MAX_SAFE_INTEGER);
+  } catch {
+    return false;
+  }
+}
+
 function orderSignatureStep(step: Step): boolean {
   if (step.request?.method !== 'eth_signTypedData_v4') return false;
   try {
@@ -1751,7 +1770,7 @@ export class WalletService {
     try {
       const result = await this.runPredictionAction<ComboResult>(accountId, { ...input, type: 'combo' }, undefined, undefined, {
         approveFee: (step) => {
-          const fee = parseEstimatedFee(step.estimatedFee);
+          const fee = stepFee(step);
           if (fee && reviewedFee !== undefined && Number(fee.totalFee) > Number(reviewedFee) + 1e-9) {
             throw new PredictionOrderError('The combo’s fee went up since your quote. Nothing was placed.', 'FEE_QUOTE_STALE');
           }
@@ -2192,6 +2211,9 @@ export class WalletService {
     for (const v of venues) {
       // Amounts are shown with these decimals, so they must be the collateral's, not the server's word.
       if (v.decimals !== FEE_RAILS[v.venue].decimals) throw new Error('Kairos reported trading fees in an unexpected unit.');
+      if (!/^-?\d{1,78}$/.test(String(v.owedRaw)) || !/^\d{1,78}$/.test(String(v.thresholdRaw))) {
+        throw new Error('Kairos reported trading fees the wallet cannot read.');
+      }
     }
     // An older node leaves the field out, and Kairos reads an absent setting as blocking.
     return { venues: venues.map((v) => ({ ...v, settlementBlocking: v.settlementBlocking !== false })) };
@@ -2295,28 +2317,33 @@ export class WalletService {
     }
     if (settlement.status !== 'awaiting_signature') return { kind: 'settlement', settlement };
     const payment = await this.checkFeePayment(cfg, acct.evmAddress, venue, settlement);
-    const balanceRaw = await this.feeCollateral(venue, payment.holdingWallet);
-    const review: FeeReview = {
-      settlement,
-      kind: payment.kind,
-      resuming: false,
-      ...(balanceRaw === undefined ? {} : { balanceRaw: balanceRaw.toString() }),
-    };
-    if (payment.kind === 'signature') return { kind: 'review', review };
-    const stored = (await this.feeTxs(cfg, acct.evmAddress))[settlement.id];
-    if (!stored) await this.refuseWhileFeeTxPending(cfg, acct.evmAddress, venue, settlement.id);
+    if (payment.kind === 'signature') {
+      const balanceRaw = await this.feeCollateral(venue, payment.holdingWallet);
+      return { kind: 'review', review: { settlement, kind: 'signature', resuming: false, balanceRaw: balanceRaw?.toString() } };
+    }
     const network = await this.feeNetwork(venue);
+    let stored: StoredFeeTx | undefined = (await this.feeTxs(cfg, acct.evmAddress))[settlement.id];
+    if (stored && (await feeTxDead(network, acct.evmAddress, stored))) {
+      await this.setFeeTx(cfg, acct.evmAddress, settlement.id, undefined);
+      stored = undefined;
+    }
+    // Already signed (perhaps on chain, with only the answer lost): paying resends it, whatever the balance is now.
+    if (stored) return { kind: 'review', review: { settlement, kind: 'transaction', resuming: true } };
+    await this.refuseWhileFeeTxPending(cfg, acct.evmAddress, venue, settlement.id);
+    const balanceRaw = await this.feeCollateral(venue, payment.holdingWallet);
     const short = balanceRaw !== undefined && balanceRaw < BigInt(payment.amountRaw);
     const [estimate, gas] = await Promise.all([
       // A transfer the wallet can't cover reverts in estimation; the review says what's missing instead.
-      stored || short ? undefined : evm.estimateTx(network, payment.tx),
+      short ? undefined : evm.estimateTx(network, payment.tx).catch((e: unknown) => Promise.reject(chainError(e))),
       evm.getNativeBalance(network, acct.evmAddress).catch(() => undefined),
     ]);
     return {
       kind: 'review',
       review: {
-        ...review,
-        resuming: !!stored,
+        settlement,
+        kind: 'transaction',
+        resuming: false,
+        balanceRaw: balanceRaw?.toString(),
         gasMaxWei: estimate?.fee.toString(),
         gasBalanceWei: gas?.toString(),
       },
@@ -2362,6 +2389,11 @@ export class WalletService {
           if (now && (FINAL_SETTLEMENT.has(now.status) || now.status === 'submitted')) {
             return { ...now, failure: now.failure || (error as Error).message };
           }
+          // 410: too close to its deadline to be answered, before Kairos marks it expired.
+          if ((error as { status?: number }).status === 410) {
+            const ended: FeeSettlement = { ...(now ?? settlement), status: 'expired', walletRequest: null };
+            return { ...ended, failure: (error as Error).message };
+          }
           throw error;
         }
       };
@@ -2375,10 +2407,15 @@ export class WalletService {
       if ((await evm.publicClient(network).getChainId()) !== rail.chainId) {
         throw new UnsafeSigningRequestError(`fee payment: your ${rail.network} RPC serves another chain`);
       }
-      let stored = (await this.feeTxs(cfg, wallet))[settlement.id];
+      let stored: StoredFeeTx | undefined = (await this.feeTxs(cfg, wallet))[settlement.id];
+      if (stored && (await feeTxDead(network, wallet, stored))) {
+        // Its nonce went to another transaction, so it can never land: sign the transfer again.
+        await this.setFeeTx(cfg, wallet, settlement.id, undefined);
+        stored = undefined;
+      }
       if (!stored) {
         await this.refuseWhileFeeTxPending(cfg, wallet, payment.venue, settlement.id);
-        const fee = await evm.estimateTx(network, payment.tx);
+        const fee = await evm.estimateTx(network, payment.tx).catch((e: unknown) => Promise.reject(chainError(e)));
         if (!reviewed.gasMaxWei || fee.fee > BigInt(reviewed.gasMaxWei)) {
           throw new Error(`The ${rail.gasSymbol} network fee went up. Review the payment again.`);
         }
@@ -2390,7 +2427,9 @@ export class WalletService {
           fee.gasPrice !== undefined
             ? { gasPrice: fee.gasPrice }
             : { maxFeePerGas: fee.maxFeePerGas, maxPriorityFeePerGas: fee.maxPriorityFeePerGas };
-        const raw = await evm.signTransaction(network, this.evmKey(acct), { ...payment.tx, gas: fee.gas, ...pricing });
+        const raw = await evm
+          .signTransaction(network, this.evmKey(acct), { ...payment.tx, gas: fee.gas, ...pricing })
+          .catch((e: unknown) => Promise.reject(chainError(e)));
         stored = { venue: payment.venue, networkId: network.id, raw, hash: keccak256(raw), at: Date.now() };
         // Saved before it leaves the wallet, so a retry sends these same bytes and never a second transfer.
         await this.setFeeTx(cfg, wallet, settlement.id, stored);
@@ -2398,8 +2437,9 @@ export class WalletService {
       if (reviewed.broadcast === 'kairos') return answer({ signedTransaction: stored.raw });
       try {
         await evm.publicClient(network).sendRawTransaction({ serializedTransaction: stored.raw });
-      } catch (error) {
-        if (!(await evm.txKnown(network, stored.hash))) throw error;
+      } catch {
+        // This wallet's RPC couldn't send it: Kairos broadcasts these same bytes, so it still lands at most once.
+        if (!(await evm.txKnown(network, stored.hash))) return answer({ signedTransaction: stored.raw });
       }
       if (!(await this.getLocalTxs()).some((t) => t.hash === stored.hash)) {
         await this.recordTx({
@@ -3005,7 +3045,13 @@ export class WalletService {
           if (transferred.has(legIndex)) throw new UnsafeSigningRequestError('this leg already authorized a funding transfer');
           transferred.add(legIndex);
         }
-        if ((stepAction.type === 'order' && ROUTED_ORDER_SIGNATURES.has(td.primaryType)) || stepAction.type === 'combo') {
+        if (stepAction.type === 'order' && ROUTED_ORDER_SIGNATURES.has(td.primaryType)) {
+          // Every order signed, routed legs included, stays within the platform's 10% fee ceiling.
+          checkFeeCeiling(stepFee(step), Number(stepAction.price) * Number(stepAction.size));
+          approveFee?.(step);
+        }
+        if (stepAction.type === 'combo') {
+          checkFeeCeiling(stepFee(step), Number(stepAction.amount));
           approveFee?.(step);
         }
         const types = { ...td.types };
@@ -3185,7 +3231,7 @@ export class WalletService {
       order: fresh,
       tokenId,
       step,
-      shownFee: parseEstimatedFee(step.estimatedFee),
+      shownFee: stepFee(step),
       expiresAtMs: Math.min(step.expiresAtMs ?? Infinity, Date.now() + 10 * 60_000),
       staleRetried,
     };
@@ -3236,7 +3282,7 @@ export class WalletService {
         initialStep: p.step,
         onOrderSigned: () => (signed = true),
         approveFee: (step) => {
-          const fee = parseEstimatedFee(step.estimatedFee);
+          const fee = stepFee(step);
           if (fee && !sameEstimatedFee(fee, p.shownFee)) {
             review = step;
             throw new FeeReviewNeeded();
@@ -3251,7 +3297,7 @@ export class WalletService {
       if (e instanceof FeeReviewNeeded && review) {
         // Kairos is holding the order at this signature; the next confirm resumes right here.
         p.step = review;
-        p.shownFee = parseEstimatedFee(review.estimatedFee);
+        p.shownFee = stepFee(review);
         p.running = false;
         return { kind: 'review', quote: this.orderQuote(id, p), reason: 'fee-changed' };
       }
@@ -3442,7 +3488,8 @@ export class WalletService {
       if (result?.routed && Array.isArray(result.legs)) return toRouteExecution(result, pending.legs);
       const block = feeBlockOf(err);
       if (block && !progress.signed.size) throw await this.feeBlocked(accountId, undefined, block);
-      if (progress.signed.size && classifyLegError(err, true) !== 'nothing') {
+      // An earlier leg may be live even when this one was refused for fees.
+      if (progress.signed.size && (block || classifyLegError(err, true) !== 'nothing')) {
         throw new Error(`${(err as Error).message} Check your orders before buying again.`, { cause: err });
       }
       throw err;

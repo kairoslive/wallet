@@ -16,6 +16,7 @@ import {
   SETTLE_STEPS,
   busy,
   canRetry,
+  currentSettlement,
   polling,
   settleProgress,
   settleStep,
@@ -53,11 +54,21 @@ export function PredictionFees({ accountId }: { accountId: string }) {
 
 // ------------------------------------------------------------------ paying a settlement
 
-/** Drives one venue's fee payment: open, approve, sign or send, then follow it until it's final. */
+/**
+ * Drives one venue's fee payment: open, pay, then follow it until it's final. With `autoPayUpToRaw`
+ * it pays on its own, as a second transaction the user doesn't approve, when nothing needs them and
+ * the payment is at most what they were shown as owed; anything else waits for an explicit Pay.
+ */
 export function useSettlement(
   accountId: string,
   venue: FeeVenue,
-  opts: { resume?: FeeSettlement; onConfirmed?: (settlement: FeeSettlement) => void } = {},
+  opts: {
+    resume?: FeeSettlement;
+    onConfirmed?: (settlement: FeeSettlement) => void;
+    /** Kairos says nothing is owed (another payment got there first). */
+    onNothing?: () => void;
+    autoPayUpToRaw?: string;
+  } = {},
 ) {
   const [state, dispatch] = useReducer(settleStep, opts.resume, (resume): SettleState =>
     resume ? settleStep({ phase: 'opening' }, { type: 'opened', result: { kind: 'settlement', settlement: resume } }) : IDLE,
@@ -68,10 +79,17 @@ export function useSettlement(
   const [tick, setTick] = useState(0);
   const onConfirmed = useRef(opts.onConfirmed);
   onConfirmed.current = opts.onConfirmed;
+  const onNothing = useRef(opts.onNothing);
+  onNothing.current = opts.onNothing;
+  const autoLimit = useRef(opts.autoPayUpToRaw);
+  autoLimit.current = opts.autoPayUpToRaw;
+  /** The settlement already paid on its own: never twice without the user asking again. */
+  const autoPaid = useRef<string | undefined>(undefined);
 
   const open = useCallback(async () => {
     if (inflight.current || busy(current.current)) return;
     inflight.current = true;
+    autoPaid.current = undefined;
     dispatch({ type: 'open' });
     try {
       dispatch({ type: 'opened', result: await api.predictionFeeOpen(accountId, venue) });
@@ -82,33 +100,41 @@ export function useSettlement(
     }
   }, [accountId, venue]);
 
-  const approve = useCallback(
-    async (broadcast: 'wallet' | 'kairos' = 'wallet') => {
-      const s = current.current;
-      if (inflight.current || s.phase !== 'review') return;
-      inflight.current = true;
-      const { settlement, gasMaxWei } = s.review;
-      dispatch({ type: 'approve' });
-      try {
-        const paid = await api.predictionFeePay(accountId, {
-          id: settlement.id,
-          venue,
-          amountRaw: settlement.amountRaw,
-          treasury: settlement.treasury,
-          gasMaxWei,
-          broadcast,
-        });
-        dispatch({ type: 'paid', settlement: paid });
-      } catch (e) {
-        dispatch({ type: 'error', message: (e as Error).message });
-      } finally {
-        inflight.current = false;
-      }
-    },
-    [accountId, venue],
-  );
+  const approve = useCallback(async () => {
+    const s = current.current;
+    if (inflight.current || s.phase !== 'review') return;
+    inflight.current = true;
+    const { settlement, gasMaxWei } = s.review;
+    dispatch({ type: 'approve' });
+    try {
+      const paid = await api.predictionFeePay(accountId, {
+        id: settlement.id,
+        venue,
+        amountRaw: settlement.amountRaw,
+        treasury: settlement.treasury,
+        gasMaxWei,
+      });
+      dispatch({ type: 'paid', settlement: paid });
+    } catch (e) {
+      dispatch({ type: 'error', message: (e as Error).message });
+    } finally {
+      inflight.current = false;
+    }
+  }, [accountId, venue]);
 
-  // Reading a settlement is what moves it forward: poll while it confirms, even past a failed read.
+  useEffect(() => {
+    if (state.phase !== 'review' || autoLimit.current === undefined) return;
+    const { settlement } = state.review;
+    if (autoPaid.current === settlement.id || reviewProblem(state.review, venue)) return;
+    if (BigInt(settlement.amountRaw) > BigInt(autoLimit.current)) return;
+    autoPaid.current = settlement.id;
+    void approve();
+  }, [state, venue, approve]);
+
+  // Reading a settlement is what moves it forward: poll while it confirms. A failed read leaves the
+  // payment as it was, so it reads again, more slowly, and says so after a few.
+  const failures = useRef(0);
+  const [pollError, setPollError] = useState<string>();
   useEffect(() => {
     if (!polling(state)) return;
     const id = state.settlement.id;
@@ -116,12 +142,20 @@ export function useSettlement(
       async () => {
         try {
           dispatch({ type: 'polled', settlement: await api.predictionFeeSettlement(accountId, id) });
-        } catch {
-          // A failed read leaves the payment as it was; read again.
+          failures.current = 0;
+          setPollError(undefined);
+        } catch (e) {
+          const message = (e as Error).message;
+          if (/not found/i.test(message)) {
+            dispatch({ type: 'error', message: 'Kairos can’t find this payment for this wallet.', ended: 'failed' });
+            return;
+          }
+          failures.current += 1;
+          if (failures.current >= 3) setPollError(message);
         }
         setTick((t) => t + 1);
       },
-      state.phase === 'submitted' ? 1500 : 2500,
+      failures.current >= 3 ? 10_000 : state.phase === 'submitted' ? 1500 : 2500,
     );
     return () => clearTimeout(timer);
   }, [accountId, state, tick]);
@@ -133,10 +167,14 @@ export function useSettlement(
       invalidateAfterTrade(accountId);
       onConfirmed.current?.(state.settlement);
     }
+    if (state.phase === 'nothing' && announced.current !== 'nothing') {
+      announced.current = 'nothing';
+      onNothing.current?.();
+    }
     if (state.phase === 'nothing' || state.phase === 'failed' || state.phase === 'expired') invalidateAfterTrade(accountId);
   }, [accountId, state]);
 
-  return { state, open, approve };
+  return { state, open, approve, pollError: polling(state) ? pollError : undefined };
 }
 
 function Steps({ state }: { state: SettleState }) {
@@ -168,11 +206,23 @@ function sentence(text: string): string {
 
 const sameAddr = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-function ReviewRows({ review, venue, wallet }: { review: FeeReview; venue: FeeVenue; wallet?: string }) {
+/** What the payment moves, from where to whom: before it's paid, and as its receipt after. */
+function ReviewRows({
+  settlement: s,
+  review,
+  venue,
+  wallet,
+}: {
+  settlement: FeeSettlement;
+  review?: FeeReview;
+  venue: FeeVenue;
+  wallet?: string;
+}) {
   const rail = FEE_RAILS[venue];
-  const s = review.settlement;
   const fromSelf = sameAddr(s.holdingWallet, wallet);
-  const minutes = s.expiresAt ? Math.max(0, Math.round((Date.parse(s.expiresAt) - Date.now()) / 60_000)) : undefined;
+  const waiting = s.status === 'awaiting_signature';
+  const minutes = waiting && s.expiresAt ? Math.max(0, Math.round((Date.parse(s.expiresAt) - Date.now()) / 60_000)) : undefined;
+  const gasless = venue === 'polymarket' && !fromSelf;
   return (
     <div className="panel" data-testid="settle-review">
       <div className="kv">
@@ -200,18 +250,18 @@ function ReviewRows({ review, venue, wallet }: { review: FeeReview; venue: FeeVe
       <div className="kv">
         <span>Network fee</span>
         <span className="num">
-          {review.kind === 'signature'
+          {gasless
             ? 'None, Kairos pays it'
-            : review.resuming
+            : review?.resuming
               ? 'Already signed'
-              : review.gasMaxWei
+              : review?.gasMaxWei
                 ? `Up to ${formatAmount(review.gasMaxWei, 18, 6)} ${rail.gasSymbol}`
-                : '—'}
+                : `Paid in ${rail.gasSymbol}`}
         </span>
       </div>
       {minutes !== undefined && (
         <div className="kv">
-          <span>Approve within</span>
+          <span>Pay within</span>
           <span>{minutes} min</span>
         </div>
       )}
@@ -219,33 +269,39 @@ function ReviewRows({ review, venue, wallet }: { review: FeeReview; venue: FeeVe
   );
 }
 
-/** What stops a reviewed payment from going through, in words; nothing when it can go. */
+/** What stops a payment from going through, in words; nothing when it can go. */
 function reviewProblem(review: FeeReview, venue: FeeVenue): string | undefined {
+  // Already signed, maybe already on chain: resending it needs no balance now.
+  if (review.resuming) return undefined;
   const rail = FEE_RAILS[venue];
   const s = review.settlement;
   if (review.balanceRaw !== undefined && BigInt(review.balanceRaw) < BigInt(s.amountRaw)) {
     const missing = BigInt(s.amountRaw) - BigInt(review.balanceRaw);
-    return `${review.kind === 'signature' ? 'Your trading wallet' : 'This wallet'} holds ${feeUsd(review.balanceRaw, rail.decimals)} ${rail.currency} on ${rail.network}. Add ${feeUsd(missing, rail.decimals)} more, or sell shares, then pay.`;
+    return `${review.kind === 'signature' ? 'Your trading wallet' : 'This wallet'} holds ${feeUsd(review.balanceRaw, rail.decimals)} ${rail.currency} on ${rail.network}. Add ${feeUsd(missing, rail.decimals)} more, or sell shares, then try again.`;
   }
   if (review.kind === 'transaction' && !review.resuming) {
     if (!review.gasMaxWei) return `The ${rail.gasSymbol} network fee couldn't be estimated. Try again in a moment.`;
     if (review.gasBalanceWei !== undefined && BigInt(review.gasBalanceWei) < BigInt(review.gasMaxWei)) {
-      return `Add a little ${rail.gasSymbol} on ${rail.network} to pay the network fee (up to ${formatAmount(review.gasMaxWei, 18, 6)} ${rail.gasSymbol}).`;
+      return `Add a little ${rail.gasSymbol} on ${rail.network} to pay the network fee (up to ${formatAmount(review.gasMaxWei, 18, 6)} ${rail.gasSymbol}), then try again.`;
     }
   }
   return undefined;
 }
 
 /**
- * One venue's payment, start to finish. `autoOpen` opens the settlement at once (Settle and retry);
- * otherwise it starts from `resume` or a Settle now button.
+ * One venue's payment, start to finish. `autoOpen` starts it at once; `autoPayUpToRaw` lets it pay
+ * without a click (see {@link useSettlement}). `compact` is the one-line form a buy shows while the
+ * wallet pays its fees first.
  */
 export function SettlePanel({
   accountId,
   venue,
   resume,
   autoOpen,
+  autoPayUpToRaw,
+  compact,
   onConfirmed,
+  onNothing,
   onClose,
   confirmedNote,
 }: {
@@ -253,14 +309,21 @@ export function SettlePanel({
   venue: FeeVenue;
   resume?: FeeSettlement;
   autoOpen?: boolean;
+  autoPayUpToRaw?: string;
+  compact?: boolean;
   onConfirmed?: (settlement: FeeSettlement) => void;
-  /** Cancel before approving, or Done once there's nothing left to do. */
+  onNothing?: () => void;
+  /** Done once there's nothing left to do, or Not now when it couldn't go through. */
   onClose?: () => void;
   confirmedNote?: string;
 }) {
   const { account, state: wallet } = useWallet();
-  const { state, open, approve } = useSettlement(accountId, venue, { resume, onConfirmed });
-  const [kairosBroadcast, setKairosBroadcast] = useState(false);
+  const { state, open, approve, pollError } = useSettlement(accountId, venue, {
+    resume,
+    onConfirmed,
+    onNothing,
+    autoPayUpToRaw,
+  });
   const rail = FEE_RAILS[venue];
   const started = useRef(false);
   useEffect(() => {
@@ -272,9 +335,23 @@ export function SettlePanel({
 
   const progress = settleProgress(state);
   const network = wallet.settings.networks.find((n) => n.id === rail.networkId);
-  const hash = 'settlement' in state && state.settlement?.transactionHash ? state.settlement.transactionHash : undefined;
+  const settlement = currentSettlement(state);
+  const hash = settlement?.transactionHash ?? undefined;
   const review = state.phase === 'review' || state.phase === 'paying' ? state.review : undefined;
   const problem = state.phase === 'review' ? reviewProblem(state.review, venue) : undefined;
+  // Paid on its own unless something needs the user: then the review says what, and waits.
+  const needsUser = state.phase === 'review' && !problem;
+  const above = needsUser && autoPayUpToRaw !== undefined && BigInt(state.review.settlement.amountRaw) > BigInt(autoPayUpToRaw);
+  const amount = settlement ? feeUsd(settlement.amountRaw, rail.decimals) : undefined;
+  const label = compact
+    ? state.phase === 'opening' ||
+      state.phase === 'paying' ||
+      (state.phase === 'review' && autoPayUpToRaw !== undefined && !problem && !above)
+      ? `Paying the fees you owe on ${rail.network} first…`
+      : state.phase === 'submitted' || state.phase === 'confirming'
+        ? `Paid ${amount}. Waiting for ${rail.network} to confirm it…`
+        : progress.label
+    : progress.label;
 
   if (state.phase === 'idle') {
     return (
@@ -285,46 +362,31 @@ export function SettlePanel({
   }
   return (
     <div className="stack settle-panel" style={{ gap: 10 }} data-testid="settle-panel" data-phase={state.phase}>
-      {state.phase !== 'nothing' && <Steps state={state} />}
+      {!compact && state.phase !== 'nothing' && <Steps state={state} />}
       <div className="row small settle-status" role="status">
-        {busy(state) && <Spinner size={14} />}
+        {(busy(state) || (state.phase === 'review' && !needsUser && !problem)) && <Spinner size={14} />}
         {state.phase === 'confirmed' && <Icon name="check" size={15} />}
-        <span>{progress.label}</span>
+        <span>{label}</span>
       </div>
-      {review && <ReviewRows review={review} venue={venue} wallet={account?.evmAddress} />}
-      {state.phase === 'review' && (
+      {settlement && (!compact || needsUser) && state.phase !== 'nothing' && (
+        <ReviewRows settlement={settlement} review={review} venue={venue} wallet={account?.evmAddress} />
+      )}
+      {problem && <div className="notice">{problem}</div>}
+      {needsUser && (autoPayUpToRaw === undefined || above) && (
         <>
-          {problem && <div className="notice">{problem}</div>}
-          {state.review.kind === 'transaction' && !state.review.resuming && (
-            <label className="row small muted settle-option">
-              <input type="checkbox" checked={kairosBroadcast} onChange={(e) => setKairosBroadcast(e.target.checked)} />
-              Sign it here and let Kairos broadcast it
-            </label>
-          )}
           <div className="small muted">
-            {state.review.kind === 'signature'
-              ? `You sign one transfer from your trading wallet. Kairos submits it and pays the gas.`
-              : `This wallet sends one ${rail.currency} transfer and pays the ${rail.gasSymbol} gas.`}{' '}
-            The amount and payee are checked against this payment before anything is signed.
+            {above
+              ? `This is more than the ${feeUsd(autoPayUpToRaw!, rail.decimals)} shown: fees from newer fills were added. Check it, then pay.`
+              : state.review.kind === 'signature'
+                ? 'You sign one transfer from your trading wallet. Kairos submits it and pays the gas.'
+                : `This wallet sends one ${rail.currency} transfer and pays the ${rail.gasSymbol} gas.`}
           </div>
-          <div className="row" style={{ gap: 8 }}>
-            {onClose && (
-              <Button variant="secondary" style={{ flex: 1 }} onClick={onClose}>
-                Cancel
-              </Button>
-            )}
-            <Button
-              style={{ flex: 2 }}
-              disabled={!!problem}
-              onClick={() => void approve(kairosBroadcast ? 'kairos' : 'wallet')}
-              data-testid="settle-approve"
-            >
-              Approve and pay {feeUsd(state.review.settlement.amountRaw, rail.decimals)}
-            </Button>
-          </div>
+          <Button block onClick={() => void approve()} data-testid="settle-approve">
+            Pay {feeUsd(state.review.settlement.amountRaw, rail.decimals)}
+          </Button>
         </>
       )}
-      {(state.phase === 'submitted' || state.phase === 'confirming') && (
+      {!compact && (state.phase === 'submitted' || state.phase === 'confirming') && (
         <div className="small muted">
           {venue === 'polymarket'
             ? 'Confirmation waits for a final block on Polygon, usually a few minutes.'
@@ -332,10 +394,15 @@ export function SettlePanel({
           The payment is on its way, so you can leave this screen; it shows here again when you come back.
         </div>
       )}
+      {pollError && (
+        <div className="notice" data-testid="settle-poll-error">
+          Can’t check this payment right now ({sentence(pollError).replace(/\.$/, '')}). The payment itself is sent; this keeps
+          checking.
+        </div>
+      )}
       {state.phase === 'confirmed' && (
         <div className="notice info" data-testid="settle-confirmed">
-          Paid {feeUsd(state.settlement.amountRaw, rail.decimals)} in trading fees.{' '}
-          {confirmedNote ?? 'Fees from fills after this payment opened stay owed.'}
+          Paid {amount} in trading fees. {confirmedNote ?? 'Fees from fills after this payment opened stay owed.'}
         </div>
       )}
       {state.phase === 'nothing' && <div className="notice info">Nothing to pay: you don’t owe fees here.</div>}
@@ -346,22 +413,22 @@ export function SettlePanel({
               ? 'This payment expired.'
               : state.phase === 'failed'
                 ? 'This payment failed.'
-                : 'The payment was not sent.'}
+                : 'The payment didn’t finish.'}
           </strong>{' '}
           {sentence(state.message)}
         </div>
       )}
-      {hash && network?.explorerUrl && (
+      {hash && network?.explorerUrl && !compact && (
         <button className="link-btn small" onClick={() => openTab(explorerTxUrl(network, hash))}>
           View payment on explorer
         </button>
       )}
-      {canRetry(state) && (
+      {(canRetry(state) || problem) && (
         <Button block onClick={() => void open()} data-testid="settle-retry">
-          {state.phase === 'error' && !state.review ? 'Try again' : 'Try again with a new payment'}
+          {state.phase === 'failed' || state.phase === 'expired' ? 'Try again with a new payment' : 'Try again'}
         </Button>
       )}
-      {onClose && (state.phase === 'confirmed' || state.phase === 'nothing' || canRetry(state)) && (
+      {onClose && (state.phase === 'confirmed' || state.phase === 'nothing' || canRetry(state) || problem || pollError) && (
         <Button block variant="secondary" onClick={onClose}>
           {state.phase === 'confirmed' || state.phase === 'nothing' ? 'Done' : 'Not now'}
         </Button>
@@ -373,8 +440,9 @@ export function SettlePanel({
 // ------------------------------------------------------------------ a buy refused for unpaid fees
 
 /**
- * "You owe $X in fees; settle to keep buying", with Settle and retry: pays the venue's fees, waits for
- * the payment to confirm, then calls `onSettled` once so the screen can retry the buy.
+ * A buy Kairos refused until the venue's fees are settled: the wallet pays them as a second
+ * transaction, without a click (up to what Kairos said is owed), waits for it to confirm, then calls
+ * `onSettled` once so the screen asks for the buy again.
  */
 export function FeeBlockedNotice({
   accountId,
@@ -386,7 +454,6 @@ export function FeeBlockedNotice({
   onSettled: () => void;
 }) {
   const fee: FeeBlock = error.fee ?? {};
-  const [settling, setSettling] = useState(false);
   const venue = fee.venue;
   const rail = venue ? FEE_RAILS[venue] : undefined;
   const owed = rail && fee.owedRaw ? feeUsd(fee.owedRaw, rail.decimals) : undefined;
@@ -395,33 +462,25 @@ export function FeeBlockedNotice({
     rail && fee.thresholdRaw && BigInt(fee.thresholdRaw) >= BigInt(MAX_FEE_DEBT_USD) * 10n ** BigInt(rail.decimals);
   return (
     <div className="fee-blocked stack" style={{ gap: 8 }} data-testid="fee-blocked">
-      <div className="notice">
-        <strong>You owe {owed ?? 'unpaid'} in fees; settle to keep buying.</strong>
-        <div className="small">
-          {limit
-            ? backstop
-              ? `Buys${rail ? ` on ${rail.network}` : ''} stop once ${limit} is owed.`
-              : `Buys${rail ? ` on ${rail.network}` : ''} stop at ${limit} owed until it’s settled.`
-            : 'Buys stop until the fees are settled.'}{' '}
-          Selling still works.
-        </div>
+      <div className="small muted">
+        You owe {owed ?? 'unpaid'} in trading fees
+        {limit ? (backstop ? `, the most buys allow (${limit})` : `, past the ${limit} limit for buys`) : ''}, so the wallet pays
+        them first, as a separate payment from your order.
       </div>
-      {!venue ? (
-        <Button variant="secondary" onClick={() => navigate('/predict/fees')}>
-          Open trading fees
-        </Button>
-      ) : settling ? (
+      {venue ? (
         <SettlePanel
           accountId={accountId}
           venue={venue}
+          compact
           autoOpen
+          autoPayUpToRaw={fee.owedRaw}
           onConfirmed={() => onSettled()}
-          onClose={() => setSettling(false)}
-          confirmedNote="Retrying your buy…"
+          onNothing={() => onSettled()}
+          confirmedNote="Getting your quote again…"
         />
       ) : (
-        <Button onClick={() => setSettling(true)} data-testid="settle-and-retry">
-          Settle and retry
+        <Button variant="secondary" onClick={() => navigate('/predict/fees')}>
+          Open trading fees
         </Button>
       )}
     </div>
@@ -535,6 +594,8 @@ export function FeeVenueCard({ accountId, row }: { accountId: string; row: Venue
             venue={row.venue}
             resume={open?.status === 'submitted' ? open : undefined}
             autoOpen
+            // One click pays what the card shows; anything more asks first.
+            autoPayUpToRaw={standing.owed > 0n ? row.owedRaw : undefined}
             onClose={() => setPaying(false)}
           />
         ) : (

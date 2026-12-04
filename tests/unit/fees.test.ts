@@ -8,12 +8,15 @@ import { HttpError } from '../../src/core/http';
 import { MemoryStore } from '../../src/core/storage';
 import { WalletService } from '../../src/core/wallet/service';
 import {
+  addFees,
+  checkFeeCeiling,
   feeBlockOf,
   feeStanding,
   isFeeQuoteStale,
   parseEstimatedFee,
   planFeeQuoteStale,
   sameEstimatedFee,
+  stepFee,
   transferData,
   venueOfAsset,
   verifySettlement,
@@ -190,8 +193,32 @@ describe('verifySettlement: a Polymarket deposit-wallet batch', () => {
       'another chain',
     ],
     ['is signed by another address', () => polySettlement({}, batchDoc(), ATTACKER), 'another signer'],
-    ['already expired', () => polySettlement({}, batchDoc({ deadline: '1000' })), 'already expired'],
+    ['already expired', () => polySettlement({}, batchDoc({ deadline: '1000' })), 'expires too soon'],
+    [
+      'expires before Kairos would still take the answer',
+      () => polySettlement({}, batchDoc({ deadline: String(Math.floor(Date.now() / 1000) + 10) })),
+      'expires too soon',
+    ],
+    [
+      'stays valid far longer than a settlement',
+      () => polySettlement({ expiresAt: null }, batchDoc({ deadline: (2n ** 255n).toString() })),
+      'longer than a settlement',
+    ],
+    [
+      'has a deadline other than the settlement’s',
+      () => polySettlement({ expiresAt: new Date(Date.now() + 600_000).toISOString() }),
+      'not the settlement’s',
+    ],
     ['declares extra types', () => polySettlement({}, batchDoc({ extraType: true })), 'other types'],
+    [
+      'hides fields inside a field name',
+      () => {
+        const doc = batchDoc();
+        (doc.types.Batch as { name: string; type: string }[]).splice(0, 2, { name: 'wallet:address nonce', type: 'uint256' });
+        return polySettlement({}, doc);
+      },
+      'batch type is not the expected one',
+    ],
     ['names another token', () => polySettlement({ token: USDT }), 'another asset'],
     ['names another asset key', () => polySettlement({ assetKey: `evm:137:${USDT}` }), 'another asset'],
     ['names other decimals', () => polySettlement({ decimals: 18 }), 'decimals'],
@@ -336,6 +363,35 @@ describe('fee refusals and quotes', () => {
     expect(parseEstimatedFee(null)).toBeUndefined();
     expect(sameEstimatedFee(undefined, undefined)).toBe(true);
     expect(sameEstimatedFee(fee, undefined)).toBe(false);
+  });
+
+  it('refuses a fee estimate it cannot read rather than showing none', () => {
+    const raw = { assetKey: `evm:137:${PUSD}`, decimals: 6, kairosFee: '0.26', partnerFee: '0.13', totalFee: '0.39' };
+    expect(stepFee({})).toBeUndefined();
+    expect(stepFee({ estimatedFee: null })).toBeUndefined();
+    expect(stepFee({ estimatedFee: raw })).toMatchObject({ totalFee: '0.39' });
+    expect(() => stepFee({ estimatedFee: { ...raw, kairosFee: 0.26 } })).toThrow('cannot read');
+    expect(() => stepFee({ estimatedFee: { ...raw, totalFee: `0.${'1'.repeat(19)}` } })).toThrow('cannot read');
+  });
+
+  it('refuses a quoted fee above the 10% ceiling, or whose parts don’t add up', () => {
+    const fee = (kairosFee: string, partnerFee: string, totalFee: string) => ({
+      assetKey: `evm:137:${PUSD}`,
+      decimals: 6,
+      kairosFee,
+      partnerFee,
+      totalFee,
+    });
+    expect(() => checkFeeCeiling(fee('0.5', '0.5', '1'), 10)).not.toThrow();
+    expect(() => checkFeeCeiling(fee('0.6', '0.5', '1.1'), 10)).toThrow('10% platform maximum');
+    expect(() => checkFeeCeiling(fee('0.1', '0.1', '0.5'), 10)).toThrow('do not add up');
+    expect(() => checkFeeCeiling(undefined, 10)).not.toThrow();
+  });
+
+  it('adds fees exactly, with no float noise', () => {
+    const fee = (v: string) => ({ assetKey: `evm:137:${PUSD}`, decimals: 6, kairosFee: v, partnerFee: '0', totalFee: v });
+    expect(addFees([fee('0.1'), fee('0.2')])).toMatchObject({ kairosFee: '0.3', totalFee: '0.3' });
+    expect(addFees([])).toBeUndefined();
   });
 
   it('places debt against the limit that stops the next buy', () => {
@@ -679,6 +735,34 @@ describe('WalletService trading fees', () => {
     });
   });
 
+  it('reads a 410 as expired even before Kairos marks it so', async () => {
+    const service = await wallet((c) =>
+      c.path.endsWith('/answer') ? { __status: 410, error: 'this fee settlement expired; create a new one' } : polySettlement(),
+    );
+    await expect(service.predictionFeePay(service.accountId, pay)).resolves.toMatchObject({
+      id: ID,
+      status: 'expired',
+      walletRequest: null,
+      failure: 'this fee settlement expired; create a new one',
+    });
+  });
+
+  it('refuses a summary with amounts it cannot read', async () => {
+    const row = {
+      venue: 'polymarket',
+      holdingWallet: TRADING,
+      assetKey: `evm:137:${PUSD}`,
+      decimals: 6,
+      thresholdRaw: '10000000',
+      settlementBlocking: true,
+      settlement: null,
+    };
+    for (const owedRaw of ['12.5', '', null]) {
+      const service = await wallet(() => ({ venues: [{ ...row, owedRaw }] }));
+      await expect(service.predictionFees(service.accountId)).rejects.toThrow('cannot read');
+    }
+  });
+
   it('reports what the trading wallet holds, so the review can say what is missing', async () => {
     tokenBalance = 1_000_000n;
     try {
@@ -944,6 +1028,28 @@ describe('WalletService orders quoted before signing', () => {
     const service = await orders(() => step({ id: 'o', status: 'needs_signature', request: sign(ORDER_DOC) }));
     await expect(service.predictionQuoteOrder(service.accountId, { ...BUY, maxSpend: 4 })).rejects.toThrow('spending limit');
     expect(service.n.actions).toBe(0);
+  });
+
+  it('refuses an order quoted with a fee it cannot read', async () => {
+    const service = await orders(() =>
+      step({ id: 'o', status: 'needs_signature', request: sign(ORDER_DOC), estimatedFee: { ...FEE, kairosFee: 0.025 } }),
+    );
+    await expect(service.predictionQuoteOrder(service.accountId, BUY)).rejects.toThrow('cannot read');
+    expect(service.n.signatures).toBe(0);
+  });
+
+  it('never signs an order whose quoted fee is above the 10% ceiling, routed or not', async () => {
+    // A $5 buy may carry at most $0.50 of Kairos and partner fees.
+    const greedy = { ...FEE, kairosFee: '0.5', partnerFee: '0.25', totalFee: '0.75' };
+    const service = await orders(() =>
+      step({ id: 'o', status: 'needs_signature', request: sign(ORDER_DOC), estimatedFee: greedy }),
+    );
+    const quote = await service.predictionQuoteOrder(service.accountId, BUY);
+    await expect(service.predictionConfirmOrder(service.accountId, quote.id, quote.estimatedFee)).rejects.toThrow(
+      '10% platform maximum',
+    );
+    await expect(service.predictionOrder(service.accountId, BUY)).rejects.toThrow('10% platform maximum');
+    expect(service.n.signatures).toBe(0);
   });
 
   it('says when a wallet-routed buy was stopped by unpaid fees', async () => {

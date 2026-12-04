@@ -54,7 +54,46 @@ const erc20 = [
     inputs: [{ name: 'a', type: 'address' }],
     outputs: [{ name: '', type: 'uint256' }],
   },
+  {
+    type: 'function',
+    name: 'transfer',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'to', type: 'address' },
+      { name: 'amount', type: 'uint256' },
+    ],
+    outputs: [{ name: '', type: 'bool' }],
+  },
 ] as const;
+
+/** An RPC in front of the local chain that refuses to send raw transactions, as an unreachable one would. */
+async function refusingRpc(upstream: string) {
+  const { createServer } = await import('node:http');
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', async () => {
+      const calls = [JSON.parse(body)].flat() as { id: number; method: string }[];
+      const answers = await Promise.all(
+        calls.map(async (c) =>
+          c.method === 'eth_sendRawTransaction'
+            ? { jsonrpc: '2.0', id: c.id, error: { code: -32000, message: 'rpc unavailable' } }
+            : (
+                await fetch(upstream, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(c),
+                })
+              ).json(),
+        ),
+      );
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(Array.isArray(JSON.parse(body)) ? answers : answers[0]));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close() };
+}
 
 describe('Predict.fun fee settlement on BNB Chain', () => {
   let anvil: AnvilInstance;
@@ -340,4 +379,81 @@ describe('Predict.fun fee settlement on BNB Chain', () => {
       await other.stop();
     }
   });
+
+  it('reports a transfer that landed but went unreported, even once the wallet’s USDT is gone', async () => {
+    const r = await review();
+    answerOverride = () => new Response('{"error":"internal"}', { status: 500 });
+    await expect(service.predictionFeePay(accountId, payment(r))).rejects.toThrow();
+    answerOverride = undefined;
+    // The user then moves every USDT they have left.
+    const owner = createWalletClient({ account: privateKeyToAccount(USER_KEY), transport: http(anvil.rpcUrl) });
+    const left = await chain().readContract({ address: USDT, abi: erc20, functionName: 'balanceOf', args: [USER] });
+    const drain = await owner.writeContract({
+      address: USDT,
+      abi: erc20,
+      functionName: 'transfer',
+      args: ['0x000000000000000000000000000000000000dEaD', left],
+      chain: null,
+    });
+    await chain().waitForTransactionReceipt({ hash: drain });
+
+    // Resuming needs no balance: the payment already happened, it only has to be reported.
+    const again = await review();
+    expect(again).toMatchObject({ settlement: { id: r.settlement.id }, resuming: true });
+    expect(again.balanceRaw).toBeUndefined();
+    await expect(service.predictionFeePay(accountId, payment(again))).resolves.toMatchObject({ status: 'submitted' });
+    expect(answers.map((a) => a.transactionHash)).toEqual([answers[0].transactionHash, answers[0].transactionHash]);
+    expect((await treasuryBalance()) - paidBefore).toBe(AMOUNT);
+    // Put the wallet's USDT back for the cases after this one.
+    const slot = keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'uint256' }], [USER, 4n]));
+    await anvil.rpc('anvil_setStorageAt', [USDT, slot, `0x${(100n * E18).toString(16).padStart(64, '0')}`]);
+  });
+
+  it('signs a new transfer when the saved one can never land, and still pays once', async () => {
+    await anvil.rpc('evm_setAutomine', [false]);
+    const r = await review();
+    answerOverride = () => new Response('{"error":"internal"}', { status: 500 });
+    await expect(service.predictionFeePay(accountId, payment(r))).rejects.toThrow();
+    answerOverride = undefined;
+    const dead = answers[0].transactionHash as Hex;
+    // The node drops it, and another transaction from the wallet takes its nonce.
+    await anvil.rpc('anvil_dropTransaction', [dead]);
+    const owner = createWalletClient({ account: privateKeyToAccount(USER_KEY), transport: http(anvil.rpcUrl) });
+    await owner.sendTransaction({ to: USER, value: 0n, nonce: parseTransaction(await savedRaw(dead)).nonce, chain: null });
+    await anvil.rpc('evm_mine');
+    await anvil.rpc('evm_setAutomine', [true]);
+
+    const again = await review();
+    expect(again).toMatchObject({ settlement: { id: r.settlement.id }, resuming: false });
+    await expect(service.predictionFeePay(accountId, payment(again))).resolves.toMatchObject({ status: 'submitted' });
+    expect(answers[1].transactionHash).not.toBe(dead);
+    expect((await treasuryBalance()) - paidBefore).toBe(AMOUNT);
+  });
+
+  it('hands the signed transfer to Kairos when the wallet’s RPC can’t send it', async () => {
+    const proxy = await refusingRpc(anvil.rpcUrl);
+    const bsc = (await service.getSettings()).networks.find((n) => n.id === 'bsc') as EvmNetwork;
+    try {
+      await service.upsertNetwork({ ...bsc, rpcUrl: proxy.url });
+      const r = await review();
+      await expect(service.predictionFeePay(accountId, payment(r))).resolves.toMatchObject({ status: 'submitted' });
+      expect(Object.keys(answers[0])).toEqual(['wallet', 'signedTransaction']);
+      expect((await treasuryBalance()) - paidBefore).toBe(AMOUNT);
+    } finally {
+      await service.upsertNetwork({ ...bsc, rpcUrl: anvil.rpcUrl });
+      proxy.close();
+    }
+  });
+
+  /** The raw bytes the wallet saved for a transfer, read back from the chain's view of it. */
+  async function savedRaw(hash: Hex): Promise<TransactionSerialized> {
+    const all = (await (service as unknown as { store: { get: (k: string) => Promise<unknown> } }).store.get(
+      'predictionFeeTxs',
+    )) as Record<string, Record<string, { hash: string; raw: TransactionSerialized }>>;
+    const found = Object.values(all)
+      .flatMap((scope) => Object.values(scope))
+      .find((t) => t.hash === hash);
+    if (!found) throw new Error('the wallet saved no such transfer');
+    return found.raw;
+  }
 });

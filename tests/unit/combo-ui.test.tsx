@@ -87,6 +87,7 @@ it('reviews a maker quote before authorizing the exact combo price and stake', a
   expect(mocks.quote).toHaveBeenCalledWith('a', { legs: ['2', '3'], side: 'buy', amount: '2' });
   expect(mocks.trade).not.toHaveBeenCalled();
   await user.click(within(review).getByRole('button', { name: 'Buy combo' }));
-  expect(mocks.trade).toHaveBeenCalledWith('a', { legs: ['2', '3'], side: 'buy', amount: '2', maxPrice: '0.4' });
+  // The reviewed fee rides along: a combo asking to sign a higher one is stopped.
+  expect(mocks.trade).toHaveBeenCalledWith('a', { legs: ['2', '3'], side: 'buy', amount: '2', maxPrice: '0.4' }, '0.01');
   expect(await screen.findByRole('dialog', { name: 'Combo bought' })).toBeTruthy();
 });
