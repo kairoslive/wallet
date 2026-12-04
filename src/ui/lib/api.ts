@@ -7,7 +7,7 @@ async function send(msg: Message): Promise<unknown> {
   if (!res.ok) {
     // An older background worker doesn't know newer methods: the extension was rebuilt but not reloaded.
     if (/^Unknown method/.test(res.error)) throw new Error('The wallet was just updated. Reload it to finish updating.');
-    if (res.errorCode) throw new PredictionOrderError(res.error, res.errorCode);
+    if (res.errorCode) throw new PredictionOrderError(res.error, res.errorCode, res.errorFee);
     throw new Error(res.error);
   }
   return res.result;

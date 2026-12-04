@@ -62,7 +62,20 @@ A market buy on a question listed on several venues is split across them at the 
 - **Buy with USDC** prepares a limit buy with an explicit maximum bridge debit from USDC on Arbitrum or Polygon. Polymarket uses Arbitrum as its funding source. The review shows the outcome, venue, limit price, collateral debit, fee ceiling and bridge debit. The venue has to be set up first. Kairos bridges only the shortfall. When funding lands and the order fails, the funds stay in the trading account. [Funded trade plans](https://docs.kairos.trade/wallets/trade-plans)
 - **Manage outcome shares** on a binary Polymarket market splits pUSD into complete outcome sets or merges those sets back into pUSD. **Redeem** appears for supported winning Router positions and combos. Each action verifies the selected market, amounts, contract and calldata before signing. The relayer submits the batch on Polygon. [On-chain intents](https://docs.kairos.trade/wallets/onchain)
 - **Trade activity** in Positions keeps recent funded buys and position operations available after the popup closes. Use **Check status** to see the latest result and **Orders** to follow fills after a venue accepts an order.
-- **Trading fees** in Positions shows the due balance by venue and offers payment review. Polymarket settles in pUSD without gas. Predict.fun settles in USDT and shows the maximum BNB network fee. The wallet retains the exact signed transaction across a retry. [Partner fees](https://docs.kairos.trade/wallets/fees)
+- **Trading fees:** see [Trading fees](#trading-fees).
+
+## Trading fees
+
+Kairos and partner fees aren't taken from orders. Each fill adds them to a balance the wallet owes per venue, and the wallet pays that balance in one settlement. [Partner fees](https://docs.kairos.trade/wallets/fees)
+
+- **Fees screen** (**Fees** in the Positions tab, which shows the total owed): one card per network with what's owed in collateral and dollars (or a credit), a meter against the limit that stops buys, and the rule. With blocking on, buys stop at the partner's threshold. With it off, buys continue until $10,000 is owed. Sells are never refused. An open settlement shows its status.
+- **Settle now** opens a settlement, then shows the amount, the paying wallet, the treasury from that settlement, the network and the network fee for approval. Then it signs or sends and follows the settlement: Open, Approve, Submit, Confirm. A failed or expired settlement says why and offers a new one.
+  - Polymarket deposit wallet (`kind: signature`): one gasless signature over the `DepositWallet` batch, answered as `signature`.
+  - Predict.fun, or a Polymarket wallet that holds its own pUSD (`kind: transaction`): the wallet sends the exact transfer from its own address and answers `transactionHash`, paying the gas. **Sign it here and let Kairos broadcast it** answers `signedTransaction` instead. The signed bytes are stored before they leave the wallet, so a retry resends the same transaction and never a second transfer. A new settlement isn't opened while an earlier fee transfer is still pending on chain.
+- **Before signing an order**, the review shows Kairos's `estimatedFee` for it: the Kairos fee, the partner fee and their total. The wallet signs only at the fee on screen. If Kairos reaches the order after setup, or its fee differs, the order stops before signing and shows the new fee. A market buy across several venues says fees are added per fill.
+- **A buy refused with `FEE_SETTLEMENT_REQUIRED`** shows "You owe $X in fees; settle to keep buying" with **Settle and retry**. Once the settlement confirms, the wallet asks Kairos for the buy again, once, and shows its fee before you confirm. This covers limit buys, market buys, combos and funded buys.
+- **`FEE_QUOTE_STALE`** (nothing was placed): the wallet quotes again once, shows the new fee and asks again. A second stale answer is reported rather than retried. On a funded buy (`PREFLIGHT_REFUSED` naming `FEE_QUOTE_STALE`) it prepares the plan again once.
+- Fees refresh after fills, sells and settlements.
 
 ## One layout for every venue
 
@@ -108,6 +121,12 @@ Kairos sends each step as an `eth_signTypedData_v4` request, a `personal_sign` (
 | Orders                                     | Maker/signer must be the user or their trading wallet, the token id must be the outcome the user chose, the side must match, and the amount given up can't exceed what the user confirmed (1% rounding tolerance).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Routed orders (`routedOrder`)              | The plan Kairos sends must use only the venue markets of the question the user opened (from the wallet's own link lookup), for the side they chose, matched by token id. No leg above the confirmed all-in price cap, total price × size within the confirmed spend (1% tolerance), total size within the confirmed shares, every leg fill-and-kill (`FAK`/`IOC`). The plan may not change between steps, each step must be for its leg's venue, and each leg is signed at most once. Each leg is then checked as an ordinary order for that venue. Setup requests (approvals, ownership proofs, agent grants, `wallet_sendCalls`) are refused inside a routed order; only Hyperliquid's perps → spot move, bounded by that leg's cost, is allowed. |
 
+Fee settlements (`verifySettlement` in `src/core/predictions/fees.ts`) pay exactly one transfer of `amountRaw` of the venue's collateral (pUSD on Polygon, USDT on BNB Chain) to the settlement's `treasury`, and nothing else:
+
+- **`kind: signature`:** Polymarket only. An `eth_signTypedData_v4` by this wallet over a `DepositWallet` v1 `Batch` on chain 137, for the user's trading wallet, with exactly the expected types and one call: `transfer(treasury, amountRaw)` on pUSD with zero value, before its deadline.
+- **`kind: transaction`:** one `eth_sendTransaction` from this wallet on the venue's chain, with only `from`, `to`, `value`, `data` and `chainId`, calling the collateral token with zero value and exactly `transfer(treasury, amountRaw)`. Anything else, such as `gas` or an EIP-7702 `authorizationList`, is refused.
+- The settlement's token, chain, asset key and decimals must be the venue's. The treasury must be a real address, and both the amount and the treasury must match what the user approved. The wallet's network for that chain must have the right chain id, and its RPC must answer with it.
+
 Hyperliquid requests (`verifyHyperliquidRequest`):
 
 - **User-signed actions:** domain `HyperliquidSignTransaction` v1 with a zero `verifyingContract`. The type must declare exactly the expected fields, and `hyperliquidChain` must match the chain (`Mainnet` with 42161). Only three are signed, all only during a setup or an order:
@@ -140,21 +159,23 @@ The partner id is sent as `X-Kairos-Partner-Id` on every wallet API request, wit
 
 ## APIs used
 
-| Purpose                                       | Endpoint                                                    |
-| --------------------------------------------- | ----------------------------------------------------------- |
-| Market list, categories, search               | `GET {data}/api/markets/discover/v2` (public)               |
-| Market detail and outcome tokens              | `GET {md}/v1/markets/{venue}/{market_id}`                   |
-| Prices                                        | `GET {md}/v1/marks`                                         |
-| Chart (line and OHLC candles)                 | `GET {md}/v1/candles`                                       |
-| Trading status (`next`: setup / fund / ready) | `GET {exec}/v3/wallets/{address}`                           |
-| Login, setup, order, cancel                   | `POST {exec}/v3/actions`, `POST/GET {exec}/v3/actions/{id}` |
-| Orders, positions (`Authorization: SIWE …`)   | `GET {exec}/v3/wallets/{address}/orders`, `/positions`      |
-| Hyperliquid balances and holdings             | `POST https://api.hyperliquid.xyz/info` (public)            |
-| Search                                        | `GET {data}/search/simple` (public)                         |
-| Same question on other venues                 | `GET {data}/market-links/lookup` (public)                   |
-| Rules                                         | `GET {data}/markets/metadata` (public)                      |
-| Resolution and its timeline                   | `GET {md}/v1/markets/{venue}/{id}/resolution`, `/events`    |
-| Routed buy (preview on Kairos' side)          | `POST {exec}/v3/actions` with `type: routedOrder`           |
+| Purpose                                       | Endpoint                                                                 |
+| --------------------------------------------- | ------------------------------------------------------------------------ |
+| Market list, categories, search               | `GET {data}/api/markets/discover/v2` (public)                            |
+| Market detail and outcome tokens              | `GET {md}/v1/markets/{venue}/{market_id}`                                |
+| Prices                                        | `GET {md}/v1/marks`                                                      |
+| Chart (line and OHLC candles)                 | `GET {md}/v1/candles`                                                    |
+| Trading status (`next`: setup / fund / ready) | `GET {exec}/v3/wallets/{address}`                                        |
+| Login, setup, order, cancel                   | `POST {exec}/v3/actions`, `POST/GET {exec}/v3/actions/{id}`              |
+| Orders, positions (`Authorization: SIWE …`)   | `GET {exec}/v3/wallets/{address}/orders`, `/positions`                   |
+| Hyperliquid balances and holdings             | `POST https://api.hyperliquid.xyz/info` (public)                         |
+| Search                                        | `GET {data}/search/simple` (public)                                      |
+| Same question on other venues                 | `GET {data}/market-links/lookup` (public)                                |
+| Rules                                         | `GET {data}/markets/metadata` (public)                                   |
+| Resolution and its timeline                   | `GET {md}/v1/markets/{venue}/{id}/resolution`, `/events`                 |
+| Routed buy (preview on Kairos' side)          | `POST {exec}/v3/actions` with `type: routedOrder`                        |
+| Trading fees owed per venue                   | `GET {exec}/v3/fees?wallet=`                                             |
+| Open, answer and read a fee settlement        | `POST {exec}/v3/fees/settlements`, `…/{id}/answer`, `GET …/{id}?wallet=` |
 
 ## Current limitations
 
@@ -186,4 +207,7 @@ The partner id is sent as `X-Kairos-Partner-Id` on every wallet API request, wit
 - `tests/unit/routed-buy.test.ts`: a routed buy against a stand-in Kairos: `routedOrder` signing each leg (signature recovered), refusals with nothing posted (a leg above the cap, another outcome), and the wallet routing it itself when Kairos answers `403`, moving a venue's miss on to the next and stopping when an order may be live.
 - `tests/unit/resolution.test.ts`: resolution stages and wording, the resolution payload, and merging rows for the same question.
 - `tests/e2e/tools/predict-review.spec.ts`: captures the prediction screens against live data for design review (`SCREENSHOTS=1 KAIROS_LIVE=1`).
+- `tests/unit/fees.test.ts`: the settlement validator with attack cases (another payee, amount, token or chain, a second call, native value, extra types, EIP-7702 authorization), the settlement steps, how `FEE_SETTLEMENT_REQUIRED` and `FEE_QUOTE_STALE` are read, and the service against a stand-in Kairos (signature recovered over Kairos's own batch JSON, nothing signed when the settlement changed, orders signed only at the fee on screen, one re-quote on a stale fee).
+- `tests/integration/fee-settlement.test.ts`: Predict.fun settlements on a local BNB Chain with USDT's code at its address. It covers the exact transfer on chain, the same bytes resent after a lost answer, a signed transaction for Kairos to broadcast, a `422` followed by a fresh payment on the same nonce, refusing while an earlier fee transfer is pending, and refusing a higher gas fee or a wrong-chain RPC.
+- `tests/e2e/fees.spec.ts`: hermetic. It covers the Fees screen, settling with a signature and with a transaction, settle-and-retry on a blocked buy, and an expired settlement.
 - `tests/e2e/portfolio.spec.ts`: positions and orders against a stand-in wallet API, including a multi-venue node (Predict.fun balance, position and first-order review; Hyperliquid deposit sheet, markets, whole-share order review and a blocked account).

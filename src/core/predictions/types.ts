@@ -193,6 +193,8 @@ export interface Step<R = unknown> {
   expiresAtMs?: number;
   /** Wait until this Unix timestamp before polling a matching order. */
   holdUntilMs?: number;
+  /** An order or combo waiting for its signature: the Kairos and partner fee it is quoted at (see fees.ts). */
+  estimatedFee?: unknown;
   /** Routed orders: the plan, and which venue order this step asks for. */
   route?: WalletRoute;
   leg?: { index: number; of: number };

@@ -115,6 +115,7 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse: (r: Re
         ok: false,
         error: e?.message ?? String(e),
         errorCode: e instanceof PredictionOrderError ? e.code : undefined,
+        errorFee: e instanceof PredictionOrderError ? e.fee : undefined,
       }),
   );
   return true;

@@ -3,13 +3,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { liquidityNotices, marketLimitPrice, walkBook, type LiquidityNotice } from '../../core/predictions/orderbook';
 import { buyLot, floorTo, planBuy, routeBounds, type RoutePlan, type RouteVenue } from '../../core/predictions/router';
 import {
+  legFromOrder,
   needsPolymarketReconnect,
   PredictionOrderError,
+  type OrderConfirmation,
+  type OrderQuote,
   type PreparedRoute,
   type RouteExecution,
   type RouteLegResult,
   type RoutedBuyRequest,
 } from '../../core/predictions/execution';
+import type { EstimatedFee } from '../../core/predictions/fees';
+import { EstimatedFeeRows, FeeBlockedNotice } from '../components/PredictionFees';
 import type { MarketDetail, ResolutionEvent, TimeInForce, TradingStatus } from '../../core/predictions/types';
 import { VENUE_INFO, type Venue } from '../../core/predictions/venues';
 import { describeResolution } from '../../core/predictions/resolution';
@@ -1117,6 +1122,30 @@ function RouteSheet({
   const [uncertain, setUncertain] = useState(false);
   const [result, setResult] = useState<RouteExecution>();
   const [error, setError] = useState<string>();
+  // One venue's buy is one order: quote it, so its Kairos fee shows before it's signed.
+  const single = !routed && legs.length === 1;
+  const [singleOrder] = useState<SimpleOrder[]>(() =>
+    single
+      ? [
+          {
+            key: legs[0].key,
+            venue: legs[0].venue,
+            outcome: legs[0].outcome,
+            side: 'buy',
+            price: Number(legs[0].limitPrice.toFixed(6)),
+            size: legs[0].shares,
+            timeInForce: 'FAK',
+            maxSpend: budget,
+          },
+        ]
+      : [],
+  );
+  const quoted = useOrderQuotes(accountId, singleOrder, single);
+  const [note, setNote] = useState<string>();
+  const [blocked, setBlocked] = useState<PredictionOrderError>();
+  const [resubmit, setResubmit] = useState(false);
+  const quoteError = quoted.error as Error | undefined;
+  const feeBlock = blocked ?? (isFeeBlock(quoteError) ? quoteError : undefined);
   const outcomeOf = (key: string) => legs.find((l) => l.key === key)?.outcome ?? outcome;
   const route = prepared?.kind === 'kairos' ? prepared.route : undefined;
   const reviewLegs =
@@ -1150,7 +1179,8 @@ function RouteSheet({
       },
       (err: Error) => {
         if (active) {
-          setError(err.message);
+          if (isFeeBlock(err)) setBlocked(err);
+          else setError(err.message);
           setPreparing(false);
         }
       },
@@ -1184,11 +1214,28 @@ function RouteSheet({
     if (!prepared || expired || uncertain || phase !== 'review') return;
     setPhase('sending');
     setError(undefined);
+    setNote(undefined);
     try {
-      const r =
-        prepared.kind === 'kairos'
-          ? await api.predictionExecuteRoutedBuy(accountId, prepared.id)
-          : await api.predictionRoutedBuy(accountId, request, true);
+      let r: RouteExecution;
+      if (single) {
+        const quote = quoted.quotes[0];
+        if (!quote) throw new Error('Review the order again.');
+        const confirmed = await api.predictionConfirmOrder(accountId, quote.id, quote.estimatedFee);
+        if (confirmed.kind === 'review') {
+          // Nothing was signed: show the order's fee and ask again.
+          quoted.replace(0, confirmed.quote);
+          setNote(REVIEW_NOTE[confirmed.reason]);
+          setPhase('review');
+          return;
+        }
+        const leg = legFromOrder(legs[0].venue, legs[0].key, legs[0].shares, confirmed.result);
+        r = { mode: 'wallet', legs: [leg], filled: leg.filled ?? 0, uncertain: leg.status === 'unknown' };
+      } else {
+        r =
+          prepared.kind === 'kairos'
+            ? await api.predictionExecuteRoutedBuy(accountId, prepared.id)
+            : await api.predictionRoutedBuy(accountId, request, true);
+      }
       setResult(r);
       setPhase('done');
       applyTrade(
@@ -1197,6 +1244,11 @@ function RouteSheet({
       );
     } catch (e) {
       const msg = (e as Error).message;
+      if (isFeeBlock(e)) {
+        setBlocked(e);
+        setPhase('review');
+        return;
+      }
       setError(msg);
       setUncertain(
         (e instanceof PredictionOrderError && e.code === 'ORDER_OUTCOME_UNKNOWN') ||
@@ -1205,6 +1257,21 @@ function RouteSheet({
       if (prepared.kind === 'kairos') setExpired(true);
       setPhase('review');
     }
+  };
+
+  // The wallet-routed buy was already confirmed: once the fees are paid, send it again, once.
+  useEffect(() => {
+    if (!resubmit) return;
+    setResubmit(false);
+    void submit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resubmit]);
+
+  const settled = () => {
+    setBlocked(undefined);
+    if (single) quoted.requote();
+    else if (routed) refresh();
+    else setResubmit(true);
   };
 
   if (phase !== 'review' && (result || phase === 'sending')) {
@@ -1264,6 +1331,11 @@ function RouteSheet({
                   shares
                   <span className="muted small"> · {venueName(l.venue)}</span>
                   {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
+                  {'errorCode' in l && l.errorCode === 'FEE_SETTLEMENT_REQUIRED' && (
+                    <button className="link-btn small" onClick={() => navigate('/predict/fees')}>
+                      Settle fees to buy here
+                    </button>
+                  )}
                 </span>
                 <span className="small">{l.status === 'sending' ? '' : LEG_LABEL[l.status]}</span>
               </div>
@@ -1321,9 +1393,32 @@ function RouteSheet({
             </div>
           ))}
           <div className="kv">
-            <span>Fees (est.)</span>
+            <span>Venue fees (est.)</span>
             <span className="num">{usd(reviewLegs.reduce((s, l) => s + l.fee, 0))}</span>
           </div>
+          {single ? (
+            quoted.quoting ? (
+              <div className="kv">
+                <span>Kairos fees</span>
+                <span className="row small muted" style={{ gap: 6 }}>
+                  <Spinner size={12} /> Getting a quote…
+                </span>
+              </div>
+            ) : (
+              quoted.quotes[0] && (
+                <EstimatedFeeRows
+                  fee={quoted.quotes[0].estimatedFee}
+                  setupFirst={quoted.quotes[0].setupFirst}
+                  venue={legs[0].venue}
+                />
+              )
+            )
+          ) : (
+            <div className="kv">
+              <span>Kairos fees</span>
+              <span>Added per fill, paid later</span>
+            </div>
+          )}
           <div className="kv">
             <span>Price cap incl. fees</span>
             <span className="num">{cents(bounds.maxPrice)} / share</span>
@@ -1354,8 +1449,14 @@ function RouteSheet({
         )}
         {prepared?.kind === 'wallet' && setupVenues.map((v) => <FirstOrderNotice key={v} venue={v} />)}
         <div className="small muted">Each venue fills what it can at your limit and cancels any remainder.</div>
-        <ErrorNote error={error} />
-        {uncertain ? (
+        {note && (
+          <div className="notice info" role="status" data-testid="fee-requoted">
+            {note}
+          </div>
+        )}
+        {feeBlock && <FeeBlockedNotice accountId={accountId} error={feeBlock} onSettled={settled} />}
+        <ErrorNote error={error ?? (feeBlock ? undefined : quoteError?.message)} />
+        {feeBlock ? null : uncertain ? (
           <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders' })}>
             View orders
           </Button>
@@ -1368,7 +1469,7 @@ function RouteSheet({
             variant="dark"
             className={`trade-cta ${toneOf(market, outcome)}`}
             onClick={submit}
-            disabled={preparing}
+            disabled={preparing || (single && (quoted.quoting || !quoted.quotes[0]))}
             data-testid="place-order"
           >
             Confirm buy
@@ -1443,6 +1544,93 @@ interface SimpleOrder {
   size: number;
   timeInForce: TimeInForce;
   avg?: number;
+  /** Buys: the most the order may spend, venue fee included. */
+  maxSpend?: number;
+}
+
+const isFeeBlock = (e: unknown): e is PredictionOrderError =>
+  e instanceof PredictionOrderError && e.code === 'FEE_SETTLEMENT_REQUIRED';
+
+const REVIEW_NOTE: Record<Extract<OrderConfirmation, { kind: 'review' }>['reason'], string> = {
+  'fee-changed': 'Check the fee for this order, then confirm again to place it.',
+  stale:
+    'The fee terms changed before the order was placed, so nothing was placed. This is a new quote: check the fee, then confirm again.',
+  expired: 'Your quote expired, so this is a new one. Check the fee, then confirm again.',
+};
+
+/** Several quotes' fees as one: what all of them add to the fee balance. */
+function sumFees(quotes: (OrderQuote | undefined)[]): EstimatedFee | undefined {
+  const fees = quotes.map((q) => q?.estimatedFee).filter((f): f is EstimatedFee => !!f);
+  if (!fees.length) return undefined;
+  const add = (k: 'kairosFee' | 'partnerFee' | 'totalFee') => String(fees.reduce((s, f) => s + Number(f[k]), 0));
+  const bps = fees.map((f) => f.maxFeeBps).filter((b): b is number => b !== undefined);
+  return {
+    ...fees[0],
+    kairosFee: add('kairosFee'),
+    partnerFee: add('partnerFee'),
+    totalFee: add('totalFee'),
+    maxFeeBps: bps.length === fees.length ? Math.max(...bps) : undefined,
+  };
+}
+
+/**
+ * Kairos's fee quote for each order. Quoting starts the orders without signing anything, so a buy
+ * over the fee threshold is refused here, before the user confirms.
+ */
+function useOrderQuotes(accountId: string, orders: SimpleOrder[], enabled = true) {
+  const [quotes, setQuotes] = useState<(OrderQuote | undefined)[]>([]);
+  const [quoting, setQuoting] = useState(enabled);
+  const [error, setError] = useState<unknown>();
+  const [revision, setRevision] = useState(0);
+  const live = useRef<OrderQuote[]>([]);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    setQuoting(true);
+    setError(undefined);
+    setQuotes([]);
+    void (async () => {
+      const next: OrderQuote[] = [];
+      try {
+        for (const o of orders) {
+          next.push(
+            await api.predictionQuoteOrder(accountId, {
+              marketId: o.key,
+              outcome: o.outcome,
+              side: o.side,
+              price: String(o.price),
+              size: String(o.size),
+              timeInForce: o.timeInForce,
+              maxSpend: o.maxSpend,
+            }),
+          );
+        }
+        if (!active) throw new Error('closed');
+        live.current = next;
+        setQuotes(next);
+      } catch (e) {
+        for (const q of next) void api.predictionDiscardOrder(accountId, q.id);
+        if (active) setError(e);
+      } finally {
+        if (active) setQuoting(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [accountId, orders, revision, enabled]);
+  // Orders reviewed but never confirmed: let the background forget them.
+  useEffect(() => () => live.current.forEach((q) => void api.predictionDiscardOrder(accountId, q.id)), [accountId]);
+  return {
+    quotes,
+    quoting,
+    error,
+    replace: (i: number, quote: OrderQuote) => {
+      live.current = live.current.map((q, j) => (j === i ? quote : q));
+      setQuotes((qs) => qs.map((q, j) => (j === i ? quote : q)));
+    },
+    requote: () => setRevision((r) => r + 1),
+  };
 }
 
 /** Limit orders, and market sells (one per venue the shares are on). */
@@ -1472,10 +1660,14 @@ function OrderSheet({
   onPolymarketSetup: () => void;
 }) {
   const [frozen] = useState(orders);
+  const quoted = useOrderQuotes(accountId, frozen);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [note, setNote] = useState<string>();
+  const [blocked, setBlocked] = useState<PredictionOrderError>();
   type OrderSummary = { venue: Venue; status: string; filled?: number };
   const [done, setDone] = useState<OrderSummary[]>();
+  const [placed, setPlaced] = useState<OrderSummary[]>([]);
   const [priorOrders, setPriorOrders] = useState<OrderSummary[]>([]);
   const [outcomeUnknown, setOutcomeUnknown] = useState(false);
   const [reconnectRequired, setReconnectRequired] = useState(false);
@@ -1484,6 +1676,9 @@ function OrderSheet({
   const verb = side === 'buy' ? 'Buy' : 'Sell';
   const size = frozen.reduce((s, o) => s + o.size, 0);
   const value = frozen.reduce((s, o) => s + o.size * (o.avg ?? o.price), 0);
+  const quoteError = quoted.error as Error | undefined;
+  const feeBlock = blocked ?? (isFeeBlock(quoteError) ? quoteError : undefined);
+  const ready = !quoted.quoting && !quoteError && frozen.every((_, i) => i < placed.length || quoted.quotes[i]);
 
   if (done) {
     return (
@@ -1507,6 +1702,53 @@ function OrderSheet({
       </Sheet>
     );
   }
+
+  const confirm = async () => {
+    setBusy(true);
+    setError(undefined);
+    setNote(undefined);
+    const results = [...placed];
+    const applied: { key: string; outcome: string; shares: number; side: Side }[] = [];
+    try {
+      for (let i = results.length; i < frozen.length; i++) {
+        const o = frozen[i];
+        const quote = quoted.quotes[i];
+        if (!quote) throw new Error('Review the order again.');
+        const r = await api.predictionConfirmOrder(accountId, quote.id, quote.estimatedFee);
+        if (r.kind === 'review') {
+          // Nothing was signed for this order: show its fee and ask again, from this order on.
+          quoted.replace(i, r.quote);
+          setNote(REVIEW_NOTE[r.reason]);
+          return;
+        }
+        const filled = r.result.filledSize ? Number(r.result.filledSize) : undefined;
+        results.push({ venue: o.venue, status: r.result.status, filled });
+        if (filled) applied.push({ key: o.key, outcome: o.outcome, shares: filled, side: o.side });
+      }
+      setDone(results);
+      applyTrade(accountId, applied);
+      onDone();
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (isFeeBlock(e) && !results.length) {
+        setBlocked(e);
+        return;
+      }
+      if (e instanceof PredictionOrderError && e.code === 'POLYMARKET_SIGNER_MISMATCH') setReconnectRequired(true);
+      const unknown = e instanceof PredictionOrderError && e.code === 'ORDER_OUTCOME_UNKNOWN';
+      setOutcomeUnknown(unknown);
+      if (results.length) {
+        setPriorOrders(results);
+        setReviewAgain(true);
+      }
+      applyTrade(accountId, applied);
+      if (unknown) setError(`${msg} Check your orders before trading again.`);
+      else setError(msg);
+    } finally {
+      setPlaced(results);
+      setBusy(false);
+    }
+  };
 
   return (
     <Sheet title={`${verb} ${outcome}`} onClose={onClose}>
@@ -1559,7 +1801,28 @@ function OrderSheet({
                     : 'Limit, fill now or cancel'}
             </span>
           </div>
+          {quoted.quoting ? (
+            <div className="kv">
+              <span>Kairos fees</span>
+              <span className="row small muted" style={{ gap: 6 }}>
+                <Spinner size={12} /> Getting a quote…
+              </span>
+            </div>
+          ) : (
+            ready && (
+              <EstimatedFeeRows
+                fee={sumFees(quoted.quotes.slice(placed.length))}
+                setupFirst={quoted.quotes.slice(placed.length).some((q) => q?.setupFirst)}
+                venue={frozen[placed.length]?.venue}
+              />
+            )
+          )}
         </div>
+        {note && (
+          <div className="notice info" role="status" data-testid="fee-requoted">
+            {note}
+          </div>
+        )}
         <LiquidityNotices notices={notices} />
         {setupVenues.map((v) => (
           <FirstOrderNotice key={v} venue={v} />
@@ -1567,7 +1830,18 @@ function OrderSheet({
         <div className="small muted">
           Signed by this wallet. Placing and cancelling orders costs no gas; venue fees may apply.
         </div>
-        <ErrorNote error={error} />
+        {feeBlock && (
+          <FeeBlockedNotice
+            accountId={accountId}
+            error={feeBlock}
+            onSettled={() => {
+              // Paid and confirmed: ask Kairos for this buy again, once.
+              setBlocked(undefined);
+              quoted.requote();
+            }}
+          />
+        )}
+        <ErrorNote error={error ?? (feeBlock ? undefined : quoteError?.message)} />
         {priorOrders.map((order, index) => (
           <div className="small muted" key={index}>
             {venueName(order.venue)} · {order.status}
@@ -1584,54 +1858,26 @@ function OrderSheet({
           />
         )}
         {reviewAgain && !reconnectRequired && !outcomeUnknown && <Button onClick={onClose}>Review a new order</Button>}
-        {!reconnectRequired && !reviewAgain && !outcomeUnknown && (
-          <Button
-            variant="dark"
-            className={`trade-cta ${tone}`}
-            loading={busy}
-            data-testid="place-order"
-            onClick={async () => {
-              setBusy(true);
-              setError(undefined);
-              const results: OrderSummary[] = [];
-              const applied: { key: string; outcome: string; shares: number; side: Side }[] = [];
-              try {
-                for (const o of frozen) {
-                  const r = await api.predictionOrder(accountId, {
-                    marketId: o.key,
-                    outcome: o.outcome,
-                    side: o.side,
-                    price: String(o.price),
-                    size: String(o.size),
-                    timeInForce: o.timeInForce,
-                  });
-                  const filled = r.filledSize ? Number(r.filledSize) : undefined;
-                  results.push({ venue: o.venue, status: r.status, filled });
-                  if (filled) applied.push({ key: o.key, outcome: o.outcome, shares: filled, side: o.side });
-                }
-                setDone(results);
-                applyTrade(accountId, applied);
-                onDone();
-              } catch (e) {
-                const msg = (e as Error).message;
-                if (e instanceof PredictionOrderError && e.code === 'POLYMARKET_SIGNER_MISMATCH') setReconnectRequired(true);
-                const unknown = e instanceof PredictionOrderError && e.code === 'ORDER_OUTCOME_UNKNOWN';
-                setOutcomeUnknown(unknown);
-                if (results.length) {
-                  setPriorOrders(results);
-                  setReviewAgain(true);
-                }
-                applyTrade(accountId, applied);
-                if (unknown) setError(`${msg} Check your orders before trading again.`);
-                else setError(msg);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            Confirm {verb.toLowerCase()}
-          </Button>
-        )}
+        {!reconnectRequired &&
+          !reviewAgain &&
+          !outcomeUnknown &&
+          !feeBlock &&
+          (quoteError ? (
+            <Button variant="secondary" onClick={quoted.requote}>
+              Try again
+            </Button>
+          ) : (
+            <Button
+              variant="dark"
+              className={`trade-cta ${tone}`}
+              loading={busy}
+              disabled={!ready}
+              data-testid="place-order"
+              onClick={confirm}
+            >
+              Confirm {verb.toLowerCase()}
+            </Button>
+          ))}
       </div>
     </Sheet>
   );

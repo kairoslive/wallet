@@ -1,4 +1,5 @@
 import { HttpError } from '../http';
+import { feeBlockOf, type EstimatedFee, type FeeBlock } from './fees';
 import type { OrderResult, RoutedOrderResult, WalletRoute } from './types';
 import { parseMarketKey, type Venue } from './venues';
 
@@ -35,6 +36,22 @@ export type PreparedRoute =
   | { kind: 'wallet'; note?: string }
   | { kind: 'failed'; execution: RouteExecution };
 
+/** An order Kairos is holding at its signature while the user reviews its fee. */
+export interface OrderQuote {
+  id: string;
+  venue: Venue;
+  /** The Kairos and partner fee Kairos quotes for this order; absent when the order isn't billed. */
+  estimatedFee?: EstimatedFee;
+  /** Setup is signed first; the fee shows once Kairos reaches the order itself. */
+  setupFirst: boolean;
+  expiresAtMs: number;
+}
+
+export type OrderConfirmation =
+  | { kind: 'done'; result: OrderResult }
+  /** Nothing was signed for the order: show this quote and ask again. */
+  | { kind: 'review'; quote: OrderQuote; reason: 'fee-changed' | 'stale' | 'expired' };
+
 export type LegStatus = 'filled' | 'partial' | 'working' | 'failed' | 'unknown' | 'skipped';
 
 export interface RouteLegResult {
@@ -60,10 +77,20 @@ export interface RouteExecution {
   uncertain: boolean;
 }
 
+export type PredictionErrorCode =
+  | 'POLYMARKET_SIGNER_MISMATCH'
+  | 'POLYMARKET_SETUP_REQUIRED'
+  | 'ORDER_OUTCOME_UNKNOWN'
+  /** A buy refused until the wallet settles its trading fees; `fee` says what's owed. */
+  | 'FEE_SETTLEMENT_REQUIRED'
+  /** The fee terms the user saw can't be honoured: nothing was placed. Quote again and ask again. */
+  | 'FEE_QUOTE_STALE';
+
 export class PredictionOrderError extends Error {
   constructor(
     message: string,
-    readonly code: 'POLYMARKET_SIGNER_MISMATCH' | 'POLYMARKET_SETUP_REQUIRED' | 'ORDER_OUTCOME_UNKNOWN',
+    readonly code: PredictionErrorCode,
+    readonly fee?: FeeBlock,
   ) {
     super(message);
   }
@@ -87,7 +114,7 @@ export function needsPolymarketReconnect(order: { venue: Venue; errorCode?: stri
 }
 
 /** Error codes meaning the venue placed nothing, so another venue may take the order. */
-const NOTHING_PLACED = new Set(['NO_MATCH', 'VENUE_REJECTED', 'SIGNATURE_EXPIRED']);
+const NOTHING_PLACED = new Set(['NO_MATCH', 'VENUE_REJECTED', 'SIGNATURE_EXPIRED', 'FEE_QUOTE_STALE', 'FEE_SETTLEMENT_REQUIRED']);
 
 /**
  * Reads a failed venue order: `nothing` (safe to try the next venue), `unknown` (it may be live:
@@ -95,6 +122,8 @@ const NOTHING_PLACED = new Set(['NO_MATCH', 'VENUE_REJECTED', 'SIGNATURE_EXPIRED
  */
 export function classifyLegError(e: unknown, signed = false): 'nothing' | 'unknown' | 'refused' {
   if (e instanceof PredictionOrderError && e.code === 'ORDER_OUTCOME_UNKNOWN') return 'unknown';
+  // Unpaid fees refuse buys on that venue only, before anything is placed: another venue may take it.
+  if (feeBlockOf(e)) return 'nothing';
   const err = e as { name?: string; message?: string; step?: { errorCode?: string | null }; status?: number };
   const code = venueErrorCode(e) ?? err?.step?.errorCode ?? undefined;
   if (signed) {
@@ -134,6 +163,26 @@ export function routedOrderUnavailable(e: unknown): boolean {
 
 export function isUnconfirmedOrder(order: OrderResult | undefined): boolean {
   return order?.success === false && /outcome (?:not confirmed|unknown)/i.test(order.message ?? '');
+}
+
+/** One venue order's outcome as a route leg: filled, partly filled, still confirming, or unknown. */
+export function legFromOrder(venue: Venue, key: string, size: number, r: OrderResult): RouteLegResult {
+  const filled = r.filledSize === null || r.filledSize === undefined ? undefined : Number(r.filledSize);
+  const avgPrice = r.avgPrice ? Number(r.avgPrice) : undefined;
+  if (isUnconfirmedOrder(r)) return { venue, key, size, status: 'unknown', orderId: r.orderId, error: r.message ?? undefined };
+  // Still matching (Predict.fun always answers so): it may yet fill all of it.
+  if (r.final === false) return { venue, key, size, status: 'working', filled, avgPrice, orderId: r.orderId };
+  const got = filled ?? size;
+  return {
+    venue,
+    key,
+    size,
+    status: got <= 0 ? 'failed' : size - got > 1e-9 ? 'partial' : 'filled',
+    filled: got,
+    avgPrice,
+    orderId: r.orderId,
+    error: got <= 0 ? (r.message ?? 'Nothing filled') : undefined,
+  };
 }
 
 /** Reads Kairos' routedOrder result in the same shape as a wallet-routed buy. */

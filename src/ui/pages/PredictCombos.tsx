@@ -11,6 +11,8 @@ import {
 import { Button, Empty, ErrorNote, Field, Screen, Sheet, Spinner, TopBar } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { PositionIntentSheet } from '../components/PositionTools';
+import { FeeBlockedNotice } from '../components/PredictionFees';
+import { PredictionOrderError } from '../../core/predictions/execution';
 import { api } from '../lib/api';
 import { navigate, useRoute } from '../lib/router';
 import { useQuery } from '../lib/query';
@@ -461,6 +463,9 @@ function ComboQuoteSheet({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [unknown, setUnknown] = useState(false);
+  const [blocked, setBlocked] = useState<PredictionOrderError>();
+  const [note, setNote] = useState<string>();
+  const staleRetried = useRef(false);
   const locked = useRef(false);
 
   useEffect(() => {
@@ -474,7 +479,8 @@ function ComboQuoteSheet({
       },
       (err: Error) => {
         if (active) {
-          setError(err.message);
+          if (err instanceof PredictionOrderError && err.code === 'FEE_SETTLEMENT_REQUIRED') setBlocked(err);
+          else setError(err.message);
           setLoading(false);
         }
       },
@@ -487,6 +493,7 @@ function ComboQuoteSheet({
   const refresh = () => {
     setQuote(undefined);
     setError(undefined);
+    setBlocked(undefined);
     setLoading(true);
     setRevision((value) => value + 1);
   };
@@ -495,17 +502,28 @@ function ComboQuoteSheet({
     locked.current = true;
     setSubmitting(true);
     setError(undefined);
+    setNote(undefined);
     try {
       const fill = await api.predictionComboTrade(
         accountId,
         buy ? { ...input, side: 'buy', maxPrice: quote.price } : { ...input, side: 'sell', minProceeds: quote.netProceeds! },
+        quote.totalFee ?? quote.kairosFee,
       );
       setResult(fill);
     } catch (err) {
       const message = (err as Error).message;
-      setUnknown(/check your combo positions/i.test(message));
-      setError(message);
       setQuote(undefined);
+      if (err instanceof PredictionOrderError && err.code === 'FEE_SETTLEMENT_REQUIRED') {
+        setBlocked(err);
+      } else if (err instanceof PredictionOrderError && err.code === 'FEE_QUOTE_STALE' && !staleRetried.current) {
+        // Nothing was placed: quote again once and show the new fee before asking again.
+        staleRetried.current = true;
+        setNote(`${message} This is a new quote: check the fee, then confirm again.`);
+        refresh();
+      } else {
+        setUnknown(/check your combo positions/i.test(message));
+        setError(message);
+      }
     } finally {
       setSubmitting(false);
       locked.current = false;
@@ -555,8 +573,20 @@ function ComboQuoteSheet({
                 <span className="num">{pusd(shown.exchangeFee)}</span>
               </div>
               <div className="kv">
-                <span>Kairos fee owed</span>
+                <span>Kairos fee</span>
                 <span className="num">{pusd(shown.kairosFee)}</span>
+              </div>
+              {shown.partnerFee !== undefined && (
+                <div className="kv">
+                  <span>Partner fee</span>
+                  <span className="num">{pusd(shown.partnerFee)}</span>
+                </div>
+              )}
+              <div className="kv">
+                <span>Fees added to your balance</span>
+                <span className="num" data-testid="combo-fee-total">
+                  {pusd(shown.totalFee ?? shown.kairosFee)}
+                </span>
               </div>
               <div className="kv">
                 <span>{buy ? 'Total cost with fees' : 'After all fees'}</span>
@@ -600,8 +630,14 @@ function ComboQuoteSheet({
             Quotes last about five seconds. Confirmation asks for a fresh quote within your limit.
           </div>
         )}
+        {note && (
+          <div className="notice info" role="status" data-testid="fee-requoted">
+            {note}
+          </div>
+        )}
+        {blocked && <FeeBlockedNotice accountId={accountId} error={blocked} onSettled={refresh} />}
         <ErrorNote error={error} />
-        {result || unknown ? (
+        {blocked ? null : result || unknown ? (
           <Button onClick={() => onDone(!!result)}>View my combos</Button>
         ) : quote ? (
           <Button loading={submitting} disabled={!reviewable} onClick={() => void submit()}>

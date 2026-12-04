@@ -1,3 +1,4 @@
+import type { FeeSummary } from '../../core/predictions/fees';
 import type { MarketLink } from '../../core/predictions/links';
 import type { OrderView, PositionsView } from '../../core/predictions/portfolio';
 import type { Candle, MarketDetail, MarketRules, PricePoint, TradingStatus } from '../../core/predictions/types';
@@ -20,6 +21,7 @@ export const keys = {
   holdings: (accountId: string, id: string) => `p/holdings/${accountId}/${id}`,
   positions: (accountId: string) => `p/positions/${accountId}`,
   orders: (accountId: string, open: boolean) => `p/orders/${accountId}/${open ? 'open' : 'all'}`,
+  fees: (accountId: string) => `p/fees/${accountId}`,
 };
 
 const fetchers = {
@@ -91,16 +93,25 @@ export function useOrders(accountId: string | undefined, open: boolean) {
   });
 }
 
+/** Trading fees owed per venue. Fills book them a few seconds after they land, so it refreshes while shown. */
+export function useFees(accountId: string | undefined, opts?: QueryOptions) {
+  return useQuery<FeeSummary>(accountId && keys.fees(accountId), () => api.predictionFees(accountId!), {
+    ttl: 15_000,
+    ...opts,
+  });
+}
+
 /** Warms a market screen before it opens (rows call this on pointer-down). */
 export function prefetchMarket(id: string) {
   prefetch(keys.market(id), fetchers.market(id), 20_000);
   prefetch(keys.link(id), fetchers.link(id), 60_000);
 }
 
-/** After an order: balances, holdings, positions and orders all change. */
+/** After an order or a fee payment: balances, holdings, positions, orders and fees owed all change. */
 export function invalidateAfterTrade(accountId: string) {
   invalidate(keys.status(accountId));
   invalidate(`p/holdings/${accountId}/`);
   invalidate(keys.positions(accountId));
   invalidate(`p/orders/${accountId}/`);
+  invalidate(keys.fees(accountId));
 }
