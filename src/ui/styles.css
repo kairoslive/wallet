@@ -478,12 +478,14 @@ button.list-item:hover,
   color: var(--warn-ink);
 }
 .notice.error {
-  background: #fdeeee;
-  color: var(--neg);
+  background: var(--no-soft);
+  color: var(--no-ink);
+  border: 1px solid rgba(239, 68, 68, 0.28);
 }
 .notice.info {
   background: var(--accent-soft);
-  color: #22408f;
+  color: var(--accent-hi);
+  border: 1px solid rgba(128, 125, 254, 0.28);
 }
 
 .chip {
@@ -830,8 +832,8 @@ button.list-item:hover,
   color: var(--warn-ink);
 }
 .status-pill.failed {
-  background: #fdeeee;
-  color: var(--neg);
+  background: var(--no-soft);
+  color: var(--no-ink);
 }
 
 /* ------------------------------------------------------------------ tx result */
@@ -2615,7 +2617,7 @@ a,
 /* Trading fees */
 .mini-btn.warn {
   background: var(--warn-bg);
-  border-color: #f1d79c;
+  border-color: rgba(245, 158, 11, 0.35);
   color: var(--warn-ink);
 }
 .fee-meter {

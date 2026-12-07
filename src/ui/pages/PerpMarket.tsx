@@ -68,30 +68,46 @@ export function PerpMarket() {
   const [submitError, setSubmitError] = useState<string>();
   const [needsSetup, setNeedsSetup] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadSnapshot = useCallback(async () => {
     setError(undefined);
     try {
-      const [snap, cdl, trd, fnd] = await Promise.all([
-        api.perpSnapshot(venue, mdInstrument, 10),
-        api.perpCandles(venue, mdInstrument, { interval, limit: 48 }).catch(() => [] as PerpCandle[]),
-        api.perpTrades(venue, mdInstrument, 20).catch(() => [] as PerpTrade[]),
-        api.perpFunding(venue, mdInstrument, 12).catch(() => [] as PerpFundingPoint[]),
-      ]);
+      const snap = await api.perpSnapshot(venue, mdInstrument, 10);
       setSnapshot(snap);
-      setCandles(cdl);
-      setTrades(trd);
-      setFunding(fnd);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
+  }, [venue, mdInstrument]);
+
+  const loadCandles = useCallback(async () => {
+    try {
+      setCandles(await api.perpCandles(venue, mdInstrument, { interval, limit: 48 }));
+    } catch {
+      // Keep existing candles if rate-limited
+    }
   }, [venue, mdInstrument, interval]);
 
   useEffect(() => {
     setLoading(true);
-    void loadData();
-  }, [loadData]);
+    void loadSnapshot();
+  }, [loadSnapshot]);
+
+  useEffect(() => {
+    void loadCandles();
+  }, [loadCandles]);
+
+  useEffect(() => {
+    if (detailTab === 'trades' && trades.length === 0) {
+      api.perpTrades(venue, mdInstrument, 20).then(setTrades).catch(() => {});
+    } else if (detailTab === 'funding' && funding.length === 0) {
+      api.perpFunding(venue, mdInstrument, 12).then(setFunding).catch(() => {});
+    }
+  }, [detailTab, venue, mdInstrument, trades.length, funding.length]);
+
+  const loadData = useCallback(async () => {
+    await Promise.all([loadSnapshot(), loadCandles()]);
+  }, [loadSnapshot, loadCandles]);
 
   const refPrice = side === 'buy' ? (snapshot?.bestAsk ?? snapshot?.markPrice) : (snapshot?.bestBid ?? snapshot?.markPrice);
   const effectivePrice = orderType === 'limit' ? Number(price) : (refPrice ?? 0);
@@ -145,7 +161,8 @@ export function PerpMarket() {
       void loadData();
     } catch (err) {
       const msg = (err as Error).message;
-      if (/PERPS_NOT_SET_UP|not set up/i.test(msg)) setNeedsSetup(true);
+      const status = (err as { status?: number }).status;
+      if (status === 409 || /PERPS_NOT_SET_UP|not set up|run a perpSetup|proxy set up/i.test(msg)) setNeedsSetup(true);
       setSubmitError(msg);
     } finally {
       setSubmitting(false);
@@ -252,14 +269,27 @@ export function PerpMarket() {
                 border: '1px solid var(--line)',
               }}
             >
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 4,
+                  padding: 3,
+                  borderRadius: 'var(--radius-m)',
+                  background: 'var(--bg)',
+                  border: '1px solid var(--line)',
+                }}
+              >
                 <button
                   type="button"
-                  className="btn"
                   style={{
-                    background: side === 'buy' ? 'var(--yes)' : 'var(--surface-2)',
-                    color: side === 'buy' ? '#fff' : 'var(--ink-2)',
-                    padding: '8px 0',
+                    background: side === 'buy' ? 'var(--yes-soft)' : 'transparent',
+                    color: side === 'buy' ? 'var(--yes-ink)' : 'var(--muted)',
+                    border: side === 'buy' ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid transparent',
+                    borderRadius: 9,
+                    padding: '7px 0',
+                    fontWeight: 600,
+                    cursor: 'pointer',
                   }}
                   onClick={() => setSide('buy')}
                 >
@@ -267,11 +297,14 @@ export function PerpMarket() {
                 </button>
                 <button
                   type="button"
-                  className="btn"
                   style={{
-                    background: side === 'sell' ? 'var(--no)' : 'var(--surface-2)',
-                    color: side === 'sell' ? '#fff' : 'var(--ink-2)',
-                    padding: '8px 0',
+                    background: side === 'sell' ? 'var(--no-soft)' : 'transparent',
+                    color: side === 'sell' ? 'var(--no-ink)' : 'var(--muted)',
+                    border: side === 'sell' ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid transparent',
+                    borderRadius: 9,
+                    padding: '7px 0',
+                    fontWeight: 600,
+                    cursor: 'pointer',
                   }}
                   onClick={() => setSide('sell')}
                 >

@@ -65,7 +65,8 @@ export function Perps() {
       setOrders(o);
     } catch (e) {
       const msg = (e as Error).message;
-      if (/PERPS_NOT_SET_UP|not set up/i.test(msg)) {
+      const status = (e as { status?: number }).status;
+      if (status === 409 || /PERPS_NOT_SET_UP|not set up|run a perpSetup|proxy set up/i.test(msg)) {
         setNeedsSetup(true);
       } else {
         setAccountError(msg);
@@ -309,14 +310,14 @@ export function Perps() {
                 border: '1px solid var(--line)',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <span style={{ fontWeight: 600, fontSize: 13 }}>{perpVenueLabel(activeVenue)} Account</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap' }}>{perpVenueLabel(activeVenue)}</span>
                 {activeVenue === 'polymarket_perps' && !needsSetup && (
                   <div style={{ display: 'flex', gap: 6 }}>
-                    <button className="chip" onClick={() => setTransferSheet('deposit')}>
+                    <button className="chip" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setTransferSheet('deposit')}>
                       Deposit
                     </button>
-                    <button className="chip" onClick={() => setTransferSheet('withdraw')}>
+                    <button className="chip" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setTransferSheet('withdraw')}>
                       Withdraw
                     </button>
                   </div>

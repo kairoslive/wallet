@@ -100,9 +100,9 @@ export async function getPerpInstruments(
   opts: { venue?: PerpVenue | PerpMarketDataVenue; status?: string; limit?: number } = {},
   fetchFn?: Fetch,
 ): Promise<PerpInstrument[]> {
+  const mdVenue = opts.venue === 'hyperliquid_perps' ? 'hyperliquid' : opts.venue;
   const query = qs({
-    venue: opts.venue,
-    status: opts.status,
+    venue: mdVenue,
     limit: opts.limit,
   });
   const rows = await getJson<RawPerpInstrument[]>(
@@ -112,6 +112,7 @@ export async function getPerpInstruments(
   );
   const out: PerpInstrument[] = [];
   for (const r of rows ?? []) {
+    if (opts.status && r.status && r.status !== opts.status) continue;
     const execVenue = r.execution_venue ?? (r.venue === 'hyperliquid' ? 'hyperliquid_perps' : r.venue);
     if (!isPerpVenue(execVenue)) continue;
     const maxLev = r.max_leverage !== null && r.max_leverage !== undefined ? Number(r.max_leverage) : undefined;
