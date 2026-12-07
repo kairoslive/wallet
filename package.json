@@ -1,8 +1,8 @@
 {
-  "name": "duo-wallet",
+  "name": "kairos-wallet",
   "private": true,
   "version": "0.1.0",
-  "description": "Self-custodial Chrome extension wallet for Ethereum, EVM chains and Solana.",
+  "description": "Self-custodial Chrome extension wallet for Ethereum, Solana, prediction markets, and perpetual futures.",
   "type": "module",
   "engines": {
     "node": ">=20"

@@ -28,6 +28,8 @@ import { PredictEvent } from './pages/PredictEvent';
 import { PredictMarket } from './pages/PredictMarket';
 import { PredictSearch } from './pages/PredictSearch';
 import { PredictDiscover, PredictDiscoverEvent, PredictDiscoverMarket } from './pages/PredictDiscover';
+import { Perps } from './pages/Perps';
+import { PerpMarket } from './pages/PerpMarket';
 import { Approve } from './pages/Approve';
 
 const ROUTES: Record<string, () => ReactElement | null> = {
@@ -54,6 +56,8 @@ const ROUTES: Record<string, () => ReactElement | null> = {
   '/predict/discover': PredictDiscover,
   '/predict/discover/event': PredictDiscoverEvent,
   '/predict/discover/market': PredictDiscoverMarket,
+  '/perps': Perps,
+  '/perps/market': PerpMarket,
   '/tokens/add': AddToken,
   '/tx': TxDetails,
 };

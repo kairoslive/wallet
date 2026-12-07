@@ -4,8 +4,8 @@ import { DAPP_PORT, type PortMessage, type PortRequest } from '../shared/api';
  * Isolated-world relay between the page's injected providers (window.postMessage)
  * and the background service worker (long-lived runtime port).
  */
-const TO_CONTENT = 'duo-wallet:content';
-const TO_PAGE = 'duo-wallet:inpage';
+const TO_CONTENT = 'kairos-wallet:content';
+const TO_PAGE = 'kairos-wallet:inpage';
 
 let port: chrome.runtime.Port | undefined;
 const inflight = new Set<number>();

@@ -1,4 +1,4 @@
-// Builds the extension and zips dist/ for upload to the Chrome Web Store: release/duo-wallet-<version>.zip.
+// Builds the extension and zips dist/ for upload to the Chrome Web Store: release/kairos-wallet-<version>.zip.
 // Refuses to package when the manifest and package.json versions disagree or the build looks wrong.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -49,7 +49,7 @@ for (const f of files.filter((f) => f.endsWith('.html'))) {
 
 const out = resolve(root, 'release');
 mkdirSync(out, { recursive: true });
-const zip = join(out, `duo-wallet-${manifest.version}.zip`);
+const zip = join(out, `kairos-wallet-${manifest.version}.zip`);
 if (existsSync(zip)) rmSync(zip);
 // -X drops macOS extra attributes; the manifest sits at the zip root, as the store requires.
 execFileSync('zip', ['-r', '-X', '-q', zip, '.', '-x', '.DS_Store', '*/.DS_Store'], { cwd: dist, stdio: 'inherit' });

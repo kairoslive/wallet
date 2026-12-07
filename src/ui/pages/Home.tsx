@@ -132,6 +132,7 @@ export function Home() {
             onClick={() => navigate('/swap', { mode: 'bridge', network: network?.id })}
           />
           {state.settings.apis.kairosEnabled && <Action icon="predict" label="Predict" onClick={() => navigate('/predict')} />}
+          {state.settings.apis.kairosEnabled && <Action icon="perps" label="Perps" onClick={() => navigate('/perps')} />}
         </div>
 
         <div className="tabs" role="tablist">
@@ -228,7 +229,7 @@ function Action({
   onClick,
   disabled,
 }: {
-  icon: 'send' | 'receive' | 'swap' | 'bridge' | 'predict';
+  icon: 'send' | 'receive' | 'swap' | 'bridge' | 'predict' | 'perps';
   label: string;
   onClick: () => void;
   disabled?: boolean;

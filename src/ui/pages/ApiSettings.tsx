@@ -40,7 +40,7 @@ export function ApiSettings() {
     const problems = URL_FIELDS.filter((u) => !/^https?:\/\/\S+$/.test(f[u.key].trim())).map(
       (u) => `${u.label} must be a full URL starting with https://`,
     );
-    if (!f.lifiIntegrator.trim()) problems.push('Integrator name is required by LI.FI. Use "duo-wallet" if unsure.');
+    if (!f.lifiIntegrator.trim()) problems.push('Integrator name is required by LI.FI. Use "kairos-wallet" if unsure.');
     if (f.kairosEnabled && !f.kairosPartnerId.trim()) problems.push('Kairos partner id is required for prediction markets.');
     if (!/^wss?:\/\/\S+$/.test(f.kairosStreamUrl.trim()))
       problems.push('Kairos orderbook stream must be a full URL starting with wss://');

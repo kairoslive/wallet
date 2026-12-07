@@ -98,6 +98,20 @@ export const WALLET_METHODS = [
   'predictionConfirmOrder',
   'predictionDiscardOrder',
   'predictionCancel',
+  'perpVenues',
+  'perpInstruments',
+  'perpSnapshot',
+  'perpCandles',
+  'perpTrades',
+  'perpFunding',
+  'perpPortfolio',
+  'perpOrders',
+  'perpSetup',
+  'perpOrder',
+  'perpCancel',
+  'perpDeposit',
+  'perpWithdraw',
+  'perpTransfer',
   'hyperliquidBalances',
   'hyperliquidDeposit',
   'getContacts',
@@ -131,7 +145,7 @@ export type Response =
   | { ok: true; result: unknown }
   | { ok: false; error: string; errorCode?: PredictionOrderError['code']; errorFee?: PredictionOrderError['fee'] };
 
-export const DAPP_PORT = 'duo-dapp';
+export const DAPP_PORT = 'kairos-dapp';
 
 /** Messages between the content script and the background over the dApp port. */
 export type PortRequest = { id: number; chain: 'evm' | 'solana'; method: string; params?: unknown };

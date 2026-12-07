@@ -1,87 +1,34 @@
-// Generates the extension's PNG icons (rounded square with two overlapping circles) without image deps.
-import { deflateSync } from 'node:zlib';
-import { writeFileSync, mkdirSync } from 'node:fs';
+// Generates the extension's PNG icons from the Kairos Wallet SVG mark using Playwright Chromium.
+import { mkdirSync } from 'node:fs';
+import { chromium } from '@playwright/test';
 
-const crcTable = Array.from({ length: 256 }, (_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  return c >>> 0;
-});
-const crc32 = (buf) => {
-  let c = 0xffffffff;
-  for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
+const KAIROS_MARK_SVG = (size, pad = 0) => {
+  const inner = size - pad * 2;
+  const rx = (28 / 128) * inner;
+  const scale = (0.047 / 128) * inner;
+  const tx = pad + (26 / 128) * inner;
+  const ty = pad + (18 / 128) * inner;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><defs><linearGradient id="kw" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1966"><stop offset="0" stop-color="#807DFE"/><stop offset="1" stop-color="#B6B5F1"/></linearGradient></defs><rect x="${pad}" y="${pad}" width="${inner}" height="${inner}" rx="${rx}" fill="#0B0B11"/><g transform="translate(${tx} ${ty}) scale(${scale})"><path d="M9.12 1471.39 L263.19 1141.41 A46.80 46.80 0 0 0 272.12 1121.42 L339.43 759.45 A46.80 46.80 0 0 1 360.72 728.27 L1520.69 6.64 A46.80 46.80 0 0 1 1589.51 62.05 L1500.38 312.86 A46.80 46.80 0 0 1 1478.51 338.37 L555.16 836.86 A46.80 46.80 0 0 0 531.93 866.95 L426.57 1298.87 A46.80 46.80 0 0 1 411.89 1323.03 L114.07 1583.08 A46.80 46.80 0 0 1 46.29 1576.48 L9.20 1528.59 A46.80 46.80 0 0 1 9.12 1471.39Z" fill="url(#kw)"/><path d="M652.35 892.15 L1361.05 513.92 A46.80 46.80 0 0 1 1427.14 571.01 L1355.10 771.78 A46.80 46.80 0 0 1 1326.08 800.29 L679.18 1019.62 A46.80 46.80 0 0 1 618.69 964.18 L628.93 922.32 A46.80 46.80 0 0 1 652.35 892.15Z" fill="url(#kw)"/><path d="M595.00 1148.59 L1214.66 948.29 A46.80 46.80 0 0 1 1270.47 1014.61 L1186.85 1173.54 A46.80 46.80 0 0 1 1152.32 1198.04 L607.98 1279.00 A46.80 46.80 0 0 1 555.29 1223.12 L563.58 1183.53 A46.80 46.80 0 0 1 595.00 1148.59Z" fill="url(#kw)"/><path d="M503.04 1387.88 L972.86 1340.01 A46.80 46.80 0 0 1 1012.21 1418.08 L881.35 1561.76 A46.80 46.80 0 0 1 834.02 1575.28 L495.05 1479.47 A46.80 46.80 0 0 1 503.04 1387.88Z" fill="url(#kw)"/><path d="M277.34 1569.16 L306.07 1545.04 A46.80 46.80 0 0 1 352.53 1537.05 L648.00 1647.40 A46.80 46.80 0 0 1 658.21 1729.76 L531.02 1817.56 A46.80 46.80 0 0 1 473.45 1814.12 L276.44 1640.08 A46.80 46.80 0 0 1 277.34 1569.16Z" fill="url(#kw)"/><path d="M289.96 1792.15 L363.42 1851.46 A46.80 46.80 0 0 1 365.96 1922.08 L331.74 1954.02 A46.80 46.80 0 0 1 256.81 1938.30 L217.57 1847.05 A46.80 46.80 0 0 1 289.96 1792.15Z" fill="url(#kw)"/></g></svg>`;
 };
-const chunk = (type, data) => {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length);
-  const td = Buffer.concat([Buffer.from(type), data]);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(td));
-  return Buffer.concat([len, td, crc]);
-};
-
-/** `pad` leaves a transparent margin, e.g. the Chrome Web Store's 96px artwork inside a 128px icon. */
-function render(size, pad = 0) {
-  const ss = 4; // supersampling
-  const px = Buffer.alloc(size * size * 4);
-  const s = (size - 2 * pad) / 128;
-  const shapes = [
-    { cx: pad + 52 * s, cy: pad + 64 * s, r: 26 * s, color: [59, 130, 246, 1] },
-    { cx: pad + 76 * s, cy: pad + 64 * s, r: 26 * s, color: [167, 139, 250, 0.9] },
-  ];
-  const radius = 28 * s;
-  const lo = pad;
-  const hi = size - pad;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let acc = [0, 0, 0, 0];
-      for (let sy = 0; sy < ss; sy++) {
-        for (let sx = 0; sx < ss; sx++) {
-          const fx = x + (sx + 0.5) / ss;
-          const fy = y + (sy + 0.5) / ss;
-          // Rounded-rect background
-          if (fx < lo || fx > hi || fy < lo || fy > hi) continue;
-          const dx = Math.max(lo + radius - fx, 0, fx - (hi - radius));
-          const dy = Math.max(lo + radius - fy, 0, fy - (hi - radius));
-          if (dx * dx + dy * dy > radius * radius) continue;
-          let c = [17, 24, 39];
-          for (const sh of shapes) {
-            if ((fx - sh.cx) ** 2 + (fy - sh.cy) ** 2 <= sh.r ** 2) {
-              const a = sh.color[3];
-              c = c.map((v, i) => v * (1 - a) + sh.color[i] * a);
-            }
-          }
-          acc = [acc[0] + c[0], acc[1] + c[1], acc[2] + c[2], acc[3] + 255];
-        }
-      }
-      const n = ss * ss;
-      const cov = acc[3] / 255;
-      const i = (y * size + x) * 4;
-      px[i] = cov ? acc[0] / cov : 0;
-      px[i + 1] = cov ? acc[1] / cov : 0;
-      px[i + 2] = cov ? acc[2] / cov : 0;
-      px[i + 3] = acc[3] / n;
-    }
-  }
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  for (let y = 0; y < size; y++) px.copy(raw, y * (size * 4 + 1) + 1, y * size * 4, (y + 1) * size * 4);
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
-}
 
 mkdirSync('public/icons', { recursive: true });
-for (const size of [16, 32, 48, 128]) writeFileSync(`public/icons/${size}.png`, render(size));
-// Store listing icon: 96×96 artwork centered in 128×128, as the Chrome Web Store asks.
 mkdirSync('store', { recursive: true });
-writeFileSync('store/icon-128.png', render(128, 16));
-console.log('icons written');
+
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage();
+  for (const [path, size, pad] of [
+    ['public/icons/16.png', 16, 0],
+    ['public/icons/32.png', 32, 0],
+    ['public/icons/48.png', 48, 0],
+    ['public/icons/128.png', 128, 0],
+    ['store/icon-128.png', 128, 16],
+  ]) {
+    await page.setViewportSize({ width: size, height: size });
+    await page.setContent(`<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>${KAIROS_MARK_SVG(size, pad)}`);
+    await page.screenshot({ path, omitBackground: true });
+  }
+} finally {
+  await browser.close();
+}
+console.log('Kairos icons written');

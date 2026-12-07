@@ -83,10 +83,10 @@ test.describe('dApp connection', () => {
     await dapp.goto(url);
     await expect
       .poll(() => dapp.evaluate(() => (window as unknown as { __eip6963: string[] }).__eip6963))
-      .toContain('Duo Wallet');
+      .toContain('Kairos Wallet');
     expect(
       await dapp.evaluate(() => (window as unknown as { __wallets: { name: string }[] }).__wallets.map((w) => w.name)),
-    ).toContain('Duo Wallet');
+    ).toContain('Kairos Wallet');
     expect(
       await dapp.evaluate(() =>
         (window as unknown as { ethereum: { request: (a: object) => Promise<unknown> } }).ethereum.request({

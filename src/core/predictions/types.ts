@@ -2,6 +2,7 @@
 
 import type { Venue } from './venues';
 import type { ComboInput, ComboTradeInput } from './combos';
+import type { PerpAction } from '../perps/types';
 
 export interface PredictionOutcome {
   /** Market key: the Polymarket id, or `venue:market_id` on other venues (see venues.ts). */
@@ -115,7 +116,8 @@ export type Action =
   | ({ type: 'comboQuote' } & ComboInput)
   | ({ type: 'combo' } & ComboTradeInput)
   | { type: 'cancel'; orderIds: string[] }
-  | { type: 'cancel'; all: true };
+  | { type: 'cancel'; all: true }
+  | PerpAction;
 
 /** A routed order's plan, as Kairos sends it on every step (decimal strings). */
 export interface WalletRoute {

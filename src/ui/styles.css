@@ -1,31 +1,32 @@
 @import '@fontsource-variable/manrope';
 
 :root {
-  --bg: #ffffff;
-  --surface: #f4f6f9;
-  --surface-2: #eceff4;
-  --line: #e4e7ec;
-  --ink: #1a2233;
-  --ink-2: #4a5468;
-  --muted: #7b8496;
-  --accent: #2f5bea;
+  --bg: #0b0b11;
+  --surface: #13131d;
+  --surface-2: #1c1c2b;
+  --line: #26263a;
+  --ink: #f5f5fa;
+  --ink-2: #b4b4ce;
+  --muted: #7c7c9a;
+  --accent: #807dfe;
+  --accent-hi: #b6b5f1;
   --accent-ink: #ffffff;
-  --accent-soft: #eaf0fe;
-  --pos: #12805c;
-  --neg: #c2362b;
-  --warn-bg: #fff7e6;
-  --warn-ink: #8a5a00;
-  --yes: #16a34a;
-  --yes-soft: #dcfce7;
-  --yes-ink: #15803d;
-  --no: #dc2626;
-  --no-soft: #fee2e2;
-  --no-ink: #b91c1c;
+  --accent-soft: rgba(128, 125, 254, 0.16);
+  --pos: #22c55e;
+  --neg: #ef4444;
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-ink: #fbbf24;
+  --yes: #22c55e;
+  --yes-soft: rgba(34, 197, 94, 0.16);
+  --yes-ink: #4ade80;
+  --no: #ef4444;
+  --no-soft: rgba(239, 68, 68, 0.16);
+  --no-ink: #f87171;
   --radius-s: 8px;
   --radius-m: 12px;
   --radius-l: 18px;
   --font: 'Manrope Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 * {

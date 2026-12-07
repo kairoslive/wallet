@@ -25,8 +25,8 @@ import type { PortMessage } from '../shared/api';
 
 /** Runs in the page's MAIN world: exposes an EIP-1193 provider (EIP-6963) and a Solana wallet-standard wallet. */
 
-const TO_CONTENT = 'duo-wallet:content';
-const TO_PAGE = 'duo-wallet:inpage';
+const TO_CONTENT = 'kairos-wallet:content';
+const TO_PAGE = 'kairos-wallet:inpage';
 
 type Listener = (data: unknown) => void;
 
@@ -68,8 +68,8 @@ window.addEventListener('message', (e: MessageEvent) => {
 
 // ------------------------------------------------------------------------- EVM (EIP-1193)
 
-class DuoEthereumProvider {
-  readonly isDuoWallet = true;
+class KairosEthereumProvider {
+  readonly isKairosWallet = true;
   private listeners = new Map<string, Set<Listener>>();
   chainId: string | null = null;
   selectedAddress: string | null = null;
@@ -162,12 +162,12 @@ class DuoEthereumProvider {
   }
 }
 
-const ethereum = new DuoEthereumProvider();
+const ethereum = new KairosEthereumProvider();
 const info = Object.freeze({
   uuid: crypto.randomUUID(),
   name: WALLET_NAME,
   icon: ICON_DATA_URI,
-  rdns: 'app.duowallet',
+  rdns: 'trade.kairos.wallet',
 });
 
 function announce() {
@@ -180,14 +180,14 @@ announce();
 if (!('ethereum' in window) || !(window as { ethereum?: unknown }).ethereum) {
   Object.defineProperty(window, 'ethereum', { value: ethereum, configurable: true, writable: true });
 }
-(window as unknown as { duoWallet: unknown }).duoWallet = { ethereum };
+(window as unknown as { kairosWallet: unknown }).kairosWallet = { ethereum };
 
 // ------------------------------------------------------------------------- Solana (wallet-standard)
 
 const SOLANA_CHAINS = ['solana:mainnet', 'solana:devnet', 'solana:testnet'] as const;
 const SOLANA_FEATURES = [SolanaSignAndSendTransaction, SolanaSignTransaction, SolanaSignMessage] as const;
 
-class DuoAccount implements WalletAccount {
+class KairosAccount implements WalletAccount {
   readonly address: string;
   readonly publicKey: Uint8Array;
   readonly chains = SOLANA_CHAINS;
@@ -201,12 +201,12 @@ class DuoAccount implements WalletAccount {
   }
 }
 
-class DuoSolanaWallet implements Wallet {
+class KairosSolanaWallet implements Wallet {
   readonly version = '1.0.0' as const;
   readonly name = WALLET_NAME;
   readonly icon = ICON_DATA_URI;
   readonly chains = SOLANA_CHAINS;
-  #accounts: DuoAccount[] = [];
+  #accounts: KairosAccount[] = [];
   #listeners: { [E in StandardEventsNames]?: Set<StandardEventsListeners[E]> } = {};
 
   constructor() {
@@ -248,7 +248,7 @@ class DuoSolanaWallet implements Wallet {
 
   #setAccounts(addresses: string[]) {
     const prev = this.#accounts.map((a) => a.address).join();
-    this.#accounts = addresses.map((a) => new DuoAccount(a));
+    this.#accounts = addresses.map((a) => new KairosAccount(a));
     if (prev !== addresses.join()) this.#emit('change', { accounts: this.accounts });
   }
 
@@ -306,4 +306,4 @@ class DuoSolanaWallet implements Wallet {
     };
 }
 
-registerWallet(new DuoSolanaWallet());
+registerWallet(new KairosSolanaWallet());

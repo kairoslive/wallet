@@ -99,7 +99,7 @@ const lifiQuote = (over: Record<string, unknown> = {}) => ({
 
 const cfg = (fetchFn: LifiConfig['fetchFn'], over: Partial<LifiConfig> = {}): LifiConfig => ({
   url: 'https://li.quest/',
-  integrator: 'duo-wallet',
+  integrator: 'kairos-wallet',
   fetchFn,
   ...over,
 });
@@ -136,7 +136,7 @@ describe('getLifiQuote', () => {
       fromAddress: OWNER_EVM,
       toAddress: OWNER_EVM,
       slippage: '0.005',
-      integrator: 'duo-wallet',
+      integrator: 'kairos-wallet',
     });
     expect(headerOf(f.calls[0].init, 'x-lifi-api-key')).toBe('secret-key');
   });

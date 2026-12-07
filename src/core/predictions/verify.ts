@@ -125,6 +125,16 @@ export function verifySigningRequest(request: { method: string; params: unknown[
     verifyCombo(td, ctx, fail);
     return td;
   }
+  if (
+    ctx.action.type === 'perpSetup' ||
+    ctx.action.type === 'perpOrder' ||
+    ctx.action.type === 'perpCancel' ||
+    ctx.action.type === 'perpDeposit' ||
+    ctx.action.type === 'perpWithdraw'
+  ) {
+    verifyPerpRequest(td, ctx, fail);
+    return td;
+  }
   if (ctx.noSetup && ctx.action.type === 'order') {
     const chain = Number(td.domain.chainId);
     const venue = ctx.action.market.split(':')[0];
@@ -789,4 +799,75 @@ export function verifyVenueLoginRequest(step: Step, ctx: { wallet: string; actio
     if (host !== 'predict.fun' && !host.endsWith('.predict.fun')) fail(`the sign-in is for ${host}, not the expected exchange`);
   }
   return typeof raw === 'string' ? raw : '';
+}
+
+/** Validates EIP-712 typed data for v3 perpetual futures actions (`perpSetup`, `perpOrder`, `perpCancel`, `perpDeposit`, `perpWithdraw`). */
+function verifyPerpRequest(td: TypedData, ctx: VerifyContext, fail: (reason: string) => never): void {
+  const action = ctx.action;
+  const chainId = Number(td.domain.chainId);
+  switch (action.type) {
+    case 'perpSetup': {
+      if (chainId !== POLYGON_CHAIN_ID || td.domain.name !== 'Polymarket' || td.domain.version !== '1') {
+        fail('unexpected domain for Polymarket Perps proxy setup');
+      }
+      if (td.primaryType !== 'CreateProxy') fail(`unexpected primaryType ${td.primaryType} for perpSetup`);
+      return;
+    }
+    case 'perpOrder': {
+      if (td.domain.name !== 'Kairos' || td.domain.version !== '1') {
+        fail('unexpected domain for perpetual order');
+      }
+      const expectedType = action.venue === 'polymarket_perps' ? 'PlacePolymarketPerpOrder' : 'PlacePerpOrder';
+      if (td.primaryType !== expectedType) fail(`expected ${expectedType}, got ${td.primaryType}`);
+      if (action.venue === 'polymarket_perps' && chainId !== POLYGON_CHAIN_ID) {
+        fail('Polymarket Perps order must sign on Polygon');
+      }
+      if (typeof td.message.instrument === 'string' && td.message.instrument !== action.instrument) {
+        fail('perpetual order instrument does not match request');
+      }
+      if (typeof td.message.side === 'string' && td.message.side.toLowerCase() !== action.side) {
+        fail('perpetual order side does not match request');
+      }
+      return;
+    }
+    case 'perpCancel': {
+      if (td.domain.name !== 'Kairos' || td.domain.version !== '1') {
+        fail('unexpected domain for perpetual cancel');
+      }
+      const expectedType = action.venue === 'polymarket_perps' ? 'CancelPolymarketPerpOrder' : 'CancelPerpOrder';
+      if (td.primaryType !== expectedType) fail(`expected ${expectedType}, got ${td.primaryType}`);
+      if (
+        typeof td.message.clientOrderId === 'string' &&
+        td.message.clientOrderId.toLowerCase() !== action.clientOrderId.toLowerCase()
+      ) {
+        fail('perpetual cancel clientOrderId does not match request');
+      }
+      return;
+    }
+    case 'perpDeposit': {
+      if (chainId !== POLYGON_CHAIN_ID || td.domain.name !== 'DepositWallet' || td.domain.version !== '1') {
+        fail('unexpected domain for Polymarket Perps deposit');
+      }
+      if (ctx.tradingWallet && !same(td.domain.verifyingContract, ctx.tradingWallet)) {
+        fail('deposit batch verifyingContract does not match trading wallet');
+      }
+      if (td.primaryType !== 'Batch') fail(`expected Batch for perpDeposit, got ${td.primaryType}`);
+      return;
+    }
+    case 'perpWithdraw': {
+      if (chainId !== POLYGON_CHAIN_ID || td.domain.name !== 'Polymarket' || td.domain.version !== '1') {
+        fail('unexpected domain for Polymarket Perps withdraw');
+      }
+      if (td.primaryType !== 'Withdraw') fail(`expected Withdraw for perpWithdraw, got ${td.primaryType}`);
+      if (td.message.account && !same(td.message.account, ctx.wallet)) {
+        fail('withdraw account does not match signing wallet');
+      }
+      if (ctx.tradingWallet && td.message.to && !same(td.message.to, ctx.tradingWallet)) {
+        fail('withdraw recipient does not match trading wallet');
+      }
+      return;
+    }
+    default:
+      fail('unsupported perpetual action');
+  }
 }

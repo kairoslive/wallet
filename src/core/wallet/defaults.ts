@@ -4,7 +4,7 @@ import type { ApiSettings, Settings } from '../types';
 
 export const DEFAULT_APIS: ApiSettings = {
   lifiUrl: 'https://li.quest',
-  lifiIntegrator: 'duo-wallet',
+  lifiIntegrator: 'kairos-wallet',
   jupiterUrl: 'https://lite-api.jup.ag',
   solanaSwapProvider: 'jupiter',
   pricesUrl: 'https://coins.llama.fi',

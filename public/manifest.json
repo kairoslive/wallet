@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "Duo Wallet",
-  "description": "A self-custodial wallet for Ethereum, EVM chains and Solana.",
+  "name": "Kairos Wallet",
+  "description": "Self-custodial wallet for Ethereum, Solana, prediction markets, and perpetual futures.",
   "version": "0.1.0",
   "minimum_chrome_version": "114",
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Duo Wallet",
+    "default_title": "Kairos Wallet",
     "default_icon": {
       "16": "icons/16.png",
       "32": "icons/32.png",

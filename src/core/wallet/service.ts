@@ -61,6 +61,24 @@ import { getLifiQuote, getLifiStatus, listLifiTokens, type LifiConfig } from '..
 import { buildJupiterSwapTx, getJupiterQuote } from '../swap/jupiter';
 import type { BridgeStatus, ListedToken, QuoteRequest, SwapQuote } from '../swap/types';
 import * as kairos from '../predictions/client';
+import * as perps from '../perps/client';
+import type {
+  PerpCancelResult,
+  PerpCandle,
+  PerpFundingPoint,
+  PerpInstrument,
+  PerpMarketDataVenue,
+  PerpOrderAction,
+  PerpOrderResult,
+  PerpOrderRow,
+  PerpPortfolio,
+  PerpSetupResult,
+  PerpSnapshot,
+  PerpTrade,
+  PerpTransfer,
+  PerpVenue,
+  PerpVenueInfo,
+} from '../perps/types';
 import { onchainCondition, verifyOnchainBatch, type OnchainRequest } from '../predictions/onchain';
 import {
   PLAN_FUNDING,
@@ -3746,6 +3764,99 @@ export class WalletService {
     const action = orderIds === 'all' ? { type: 'cancel' as const, all: true as const } : { type: 'cancel' as const, orderIds };
     if (orderIds !== 'all' && (!orderIds.length || orderIds.length > 100)) throw new Error('Cancel between 1 and 100 orders');
     return this.runPredictionAction<CancelResult>(accountId, action);
+  }
+
+  // ---------------------------------------------------------------- perpetual futures (Kairos v3)
+
+  async perpVenues(): Promise<PerpVenueInfo[]> {
+    return perps.getPerpVenues(await this.kairosConfig(), this.fetchFn);
+  }
+
+  async perpInstruments(venue?: PerpVenue | PerpMarketDataVenue): Promise<PerpInstrument[]> {
+    return perps.getPerpInstruments(await this.kairosConfig(), { venue, status: 'active' }, this.fetchFn);
+  }
+
+  async perpSnapshot(venue: PerpVenue | PerpMarketDataVenue, instrument: string, depth = 15): Promise<PerpSnapshot> {
+    return perps.getPerpSnapshot(await this.kairosConfig(), venue, instrument, depth, this.fetchFn);
+  }
+
+  async perpCandles(
+    venue: PerpVenue | PerpMarketDataVenue,
+    instrument: string,
+    opts: { interval?: '1m' | '5m' | '15m' | '1h' | '4h' | '1d'; limit?: number } = {},
+  ): Promise<PerpCandle[]> {
+    return perps.getPerpCandles(await this.kairosConfig(), venue, instrument, opts, this.fetchFn);
+  }
+
+  async perpTrades(venue: PerpVenue | PerpMarketDataVenue, instrument: string, limit = 25): Promise<PerpTrade[]> {
+    return perps.getPerpTrades(await this.kairosConfig(), venue, instrument, { limit }, this.fetchFn);
+  }
+
+  async perpFunding(venue: PerpVenue | PerpMarketDataVenue, instrument: string, limit = 24): Promise<PerpFundingPoint[]> {
+    return perps.getPerpFunding(await this.kairosConfig(), venue, instrument, { limit }, this.fetchFn);
+  }
+
+  async perpPortfolio(accountId: string, venue: PerpVenue = 'hyperliquid_perps'): Promise<PerpPortfolio | null> {
+    return this.kairosRead<PerpPortfolio | null>(accountId, null, (cfg, wallet, token) =>
+      perps.getPerpPortfolio(cfg, wallet, token, venue, this.fetchFn),
+    );
+  }
+
+  async perpOrders(accountId: string, venue: PerpVenue = 'hyperliquid_perps', open = false): Promise<PerpOrderRow[]> {
+    return this.kairosRead<PerpOrderRow[]>(accountId, [], (cfg, wallet, token) =>
+      perps.getPerpOrders(cfg, wallet, token, { venue, open, limit: 50 }, this.fetchFn),
+    );
+  }
+
+  async perpSetup(accountId: string, venue: PerpVenue): Promise<PerpSetupResult | SetupResult> {
+    if (venue === 'polymarket_perps') {
+      return this.runPredictionAction<PerpSetupResult>(accountId, {
+        type: 'perpSetup',
+        venue: 'polymarket_perps',
+        custody: 'managed',
+      });
+    }
+    return this.runPredictionAction<SetupResult>(accountId, { type: 'setup', venues: ['hyperliquid'] });
+  }
+
+  async perpOrder(accountId: string, input: Omit<PerpOrderAction, 'type'>): Promise<PerpOrderResult> {
+    const clientOrderId = input.clientOrderId ?? bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+    return this.runPredictionAction<PerpOrderResult>(accountId, {
+      type: 'perpOrder',
+      ...input,
+      clientOrderId,
+    });
+  }
+
+  async perpCancel(accountId: string, venue: PerpVenue, clientOrderId: string): Promise<PerpCancelResult> {
+    return this.runPredictionAction<PerpCancelResult>(accountId, {
+      type: 'perpCancel',
+      venue,
+      clientOrderId,
+      termsVersion: 1,
+    });
+  }
+
+  async perpDeposit(accountId: string, amount: string): Promise<PerpTransfer> {
+    return this.runPredictionAction<PerpTransfer>(accountId, {
+      type: 'perpDeposit',
+      venue: 'polymarket_perps',
+      amount,
+    });
+  }
+
+  async perpWithdraw(accountId: string, amount: string): Promise<PerpTransfer> {
+    return this.runPredictionAction<PerpTransfer>(accountId, {
+      type: 'perpWithdraw',
+      venue: 'polymarket_perps',
+      amount,
+    });
+  }
+
+  async perpTransfer(accountId: string, id: string): Promise<PerpTransfer | null> {
+    return this.kairosRead<PerpTransfer | null>(accountId, null, (cfg, wallet, token) =>
+      perps.getPerpTransfer(cfg, wallet, token, id, this.fetchFn),
+    );
   }
 
   // ---------------------------------------------------------------- address book
