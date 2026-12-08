@@ -9,3 +9,10 @@ it('never names an exchange in an error shown to the user', () => {
   expect(neutralError('Predict.fun rejected the order')).toBe('the exchange rejected the order');
   expect(neutralError('Insufficient balance')).toBe('Insufficient balance');
 });
+
+it('keeps the name the Perps screens give their venue', () => {
+  expect(neutralError('Polymarket Perps isn’t enabled for this wallet yet.')).toBe(
+    'Polymarket Perps isn’t enabled for this wallet yet.',
+  );
+  expect(neutralError('Polymarket rejected the order')).toBe('the exchange rejected the order');
+});

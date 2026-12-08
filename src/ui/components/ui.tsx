@@ -143,13 +143,16 @@ export function ErrorNote({ error }: { error?: string }) {
   return <div className="notice error">{neutralError(error)}</div>;
 }
 
-/** Errors pass through from venues and the SDK; the UI never names an exchange, so reword them. */
+/**
+ * Errors pass through from venues and the SDK; the UI never names an exchange, so reword them.
+ * "Polymarket Perps" stays: it's the name the Perps screens themselves show for that venue.
+ */
 export function neutralError(message: string): string {
   if (/has no Polymarket deposit wallet yet/i.test(message)) return 'Set up prediction trading first.';
   return message
     .replace(/https?:\/\/\S*(?:polymarket|predict\.fun|kalshi)\S*/gi, 'the market service')
     .replace(/\b(?:[\w-]+\.)+(?:polymarket\.com|predict\.fun|kalshi\.com)\S*/gi, 'the market service')
-    .replace(/\b(?:Polymarket|Predict\.fun|Kalshi)\b/gi, 'the exchange');
+    .replace(/\b(?:Polymarket(?! Perps\b)|Predict\.fun|Kalshi)\b/gi, 'the exchange');
 }
 
 // ------------------------------------------------------------------ identity

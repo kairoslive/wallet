@@ -86,7 +86,9 @@ export type PredictionErrorCode =
   /** The fee terms the user saw can't be honoured: nothing was placed. Quote again and ask again. */
   | 'FEE_QUOTE_STALE'
   /** Kairos has no such fee settlement for this wallet. */
-  | 'FEE_SETTLEMENT_NOT_FOUND';
+  | 'FEE_SETTLEMENT_NOT_FOUND'
+  /** A perps venue the wallet hasn't enabled, or whose weekly trading access lapsed. */
+  | 'PERPS_NOT_SET_UP';
 
 export class PredictionOrderError extends Error {
   constructor(

@@ -62,6 +62,7 @@ import { buildJupiterSwapTx, getJupiterQuote } from '../swap/jupiter';
 import type { BridgeStatus, ListedToken, QuoteRequest, SwapQuote } from '../swap/types';
 import * as kairos from '../predictions/client';
 import * as perps from '../perps/client';
+import { perpError, perpNotSetUp } from '../perps/setup';
 import type {
   PerpCancelResult,
   PerpCandle,
@@ -4016,61 +4017,98 @@ export class WalletService {
     return perps.getPerpFunding(await this.kairosConfig(), venue, instrument, { limit }, this.fetchFn);
   }
 
+  /** Throws `PERPS_NOT_SET_UP` until the venue is enabled: a read never signs, so it can't enable it. */
   async perpPortfolio(accountId: string, venue: PerpVenue = 'hyperliquid_perps'): Promise<PerpPortfolio | null> {
     return this.kairosRead<PerpPortfolio | null>(accountId, null, (cfg, wallet, token) =>
       perps.getPerpPortfolio(cfg, wallet, token, venue, this.fetchFn),
-    );
+    ).catch((e) => {
+      throw perpError(e, venue);
+    });
   }
 
   async perpOrders(accountId: string, venue: PerpVenue = 'hyperliquid_perps', open = false): Promise<PerpOrderRow[]> {
     return this.kairosRead<PerpOrderRow[]>(accountId, [], (cfg, wallet, token) =>
       perps.getPerpOrders(cfg, wallet, token, { venue, open, limit: 50 }, this.fetchFn),
-    );
+    ).catch((e) => {
+      throw perpError(e, venue);
+    });
   }
 
   async perpSetup(accountId: string, venue: PerpVenue): Promise<PerpSetupResult | SetupResult> {
-    if (venue === 'polymarket_perps') {
-      return this.runPredictionAction<PerpSetupResult>(accountId, {
-        type: 'perpSetup',
-        venue: 'polymarket_perps',
-        custody: 'managed',
-      });
+    try {
+      if (venue === 'polymarket_perps') {
+        return await this.runPredictionAction<PerpSetupResult>(accountId, {
+          type: 'perpSetup',
+          venue: 'polymarket_perps',
+          custody: 'managed',
+        });
+      }
+      return await this.runPredictionAction<SetupResult>(accountId, { type: 'setup', venues: ['hyperliquid'] });
+    } catch (e) {
+      throw perpError(e, venue);
     }
-    return this.runPredictionAction<SetupResult>(accountId, { type: 'setup', venues: ['hyperliquid'] });
+  }
+
+  /**
+   * Runs something the user asked of a perps venue. When Kairos refuses it because the venue isn't
+   * enabled for this wallet (never was, or the trading access lapsed), the wallet enables it and
+   * asks once more: the refusal comes before anything reaches the venue, so nothing runs twice.
+   */
+  private async withPerpSetup<R>(accountId: string, venue: PerpVenue, run: () => Promise<R>): Promise<R> {
+    try {
+      return await run();
+    } catch (e) {
+      if (!perpNotSetUp(e)) throw perpError(e, venue);
+    }
+    await this.perpSetup(accountId, venue);
+    try {
+      return await run();
+    } catch (e) {
+      throw perpError(e, venue);
+    }
   }
 
   async perpOrder(accountId: string, input: Omit<PerpOrderAction, 'type'>): Promise<PerpOrderResult> {
+    // One id for both attempts: an order asked again after enabling the venue is the same order.
     const clientOrderId = input.clientOrderId ?? bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
-    return this.runPredictionAction<PerpOrderResult>(accountId, {
-      type: 'perpOrder',
-      ...input,
-      clientOrderId,
-    });
+    return this.withPerpSetup(accountId, input.venue, () =>
+      this.runPredictionAction<PerpOrderResult>(accountId, {
+        type: 'perpOrder',
+        ...input,
+        clientOrderId,
+      }),
+    );
   }
 
   async perpCancel(accountId: string, venue: PerpVenue, clientOrderId: string): Promise<PerpCancelResult> {
-    return this.runPredictionAction<PerpCancelResult>(accountId, {
-      type: 'perpCancel',
-      venue,
-      clientOrderId,
-      termsVersion: 1,
-    });
+    return this.withPerpSetup(accountId, venue, () =>
+      this.runPredictionAction<PerpCancelResult>(accountId, {
+        type: 'perpCancel',
+        venue,
+        clientOrderId,
+        termsVersion: 1,
+      }),
+    );
   }
 
   async perpDeposit(accountId: string, amount: string): Promise<PerpTransfer> {
-    return this.runPredictionAction<PerpTransfer>(accountId, {
-      type: 'perpDeposit',
-      venue: 'polymarket_perps',
-      amount,
-    });
+    return this.withPerpSetup(accountId, 'polymarket_perps', () =>
+      this.runPredictionAction<PerpTransfer>(accountId, {
+        type: 'perpDeposit',
+        venue: 'polymarket_perps',
+        amount,
+      }),
+    );
   }
 
   async perpWithdraw(accountId: string, amount: string): Promise<PerpTransfer> {
-    return this.runPredictionAction<PerpTransfer>(accountId, {
-      type: 'perpWithdraw',
-      venue: 'polymarket_perps',
-      amount,
-    });
+    return this.withPerpSetup(accountId, 'polymarket_perps', () =>
+      this.runPredictionAction<PerpTransfer>(accountId, {
+        type: 'perpWithdraw',
+        venue: 'polymarket_perps',
+        amount,
+      }),
+    );
   }
 
   async perpTransfer(accountId: string, id: string): Promise<PerpTransfer | null> {

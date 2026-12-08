@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { PerpInstrument, PerpOrderRow, PerpPortfolio, PerpVenue } from '../../core/perps/types';
 import { perpVenueLabel } from '../../core/perps/types';
+import { isPerpNotSetUp } from '../../core/perps/setup';
 import { api } from '../lib/api';
 import { navigate } from '../lib/router';
 import { useWallet } from '../lib/store';
@@ -66,12 +67,10 @@ export function Perps() {
       setPortfolio(p);
       setOrders(o);
     } catch (e) {
-      const msg = (e as Error).message;
-      const status = (e as { status?: number }).status;
-      if (status === 409 || /PERPS_NOT_SET_UP|not set up|run a perpSetup|proxy set up/i.test(msg)) {
+      if (isPerpNotSetUp(e)) {
         setNeedsSetup(true);
       } else {
-        setAccountError(msg);
+        setAccountError((e as Error).message);
       }
       setPortfolio(null);
       setOrders([]);

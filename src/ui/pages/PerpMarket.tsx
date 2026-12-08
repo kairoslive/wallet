@@ -12,6 +12,7 @@ import type {
 } from '../../core/perps/types';
 import { isPerpVenue, perpVenueLabel } from '../../core/perps/types';
 import { withLivePerp } from '../../core/perps/stream';
+import { isPerpNotSetUp } from '../../core/perps/setup';
 import { api } from '../lib/api';
 import { navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
@@ -69,7 +70,24 @@ export function PerpMarket() {
   const [postOnly, setPostOnly] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string>();
-  const [needsSetup, setNeedsSetup] = useState(false);
+  /** Whether this wallet has the venue enabled; unknown until Kairos answers. The first order enables it. */
+  const [enabled, setEnabled] = useState<boolean>();
+
+  const accountId = account?.id;
+  const checkEnabled = useCallback(async () => {
+    if (!accountId) return;
+    try {
+      await api.perpPortfolio(accountId, venue);
+      setEnabled(true);
+    } catch (e) {
+      setEnabled(isPerpNotSetUp(e) ? false : undefined);
+    }
+  }, [accountId, venue]);
+
+  useEffect(() => {
+    setEnabled(undefined);
+    void checkEnabled();
+  }, [checkEnabled]);
 
   const loadSnapshot = useCallback(async () => {
     setError(undefined);
@@ -141,7 +159,6 @@ export function PerpMarket() {
     e.preventDefault();
     if (!account) return;
     setSubmitError(undefined);
-    setNeedsSetup(false);
     const q = quantity.trim();
     if (!q || Number(q) <= 0) {
       setSubmitError('Enter a valid quantity');
@@ -180,27 +197,11 @@ export function PerpMarket() {
       setQuantity('');
       void loadData();
     } catch (err) {
-      const msg = (err as Error).message;
-      const status = (err as { status?: number }).status;
-      if (status === 409 || /PERPS_NOT_SET_UP|not set up|run a perpSetup|proxy set up/i.test(msg)) setNeedsSetup(true);
-      setSubmitError(msg);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleSetup = async () => {
-    if (!account) return;
-    setSubmitting(true);
-    setSubmitError(undefined);
-    try {
-      await api.perpSetup(account.id, venue);
-      setNeedsSetup(false);
-      toast(`${perpVenueLabel(venue)} enabled — ready to trade`);
-    } catch (err) {
       setSubmitError((err as Error).message);
     } finally {
       setSubmitting(false);
+      // The order enables the venue first, so that may have happened even if the order then failed.
+      void checkEnabled();
     }
   };
 
@@ -452,15 +453,17 @@ export function PerpMarket() {
 
               <ErrorNote error={submitError} />
 
-              {needsSetup ? (
-                <Button type="button" block loading={submitting} onClick={() => void handleSetup()}>
-                  Enable {perpVenueLabel(venue)} first
-                </Button>
-              ) : (
-                <Button type="submit" block loading={submitting} disabled={!quantity}>
-                  {side === 'buy' ? `Long ${symbol}` : `Short ${symbol}`}
-                </Button>
+              {enabled === false && (
+                <div className="notice info" style={{ fontSize: 12 }} data-testid="perp-first-order">
+                  {venue === 'polymarket_perps'
+                    ? `Your first order also turns on ${perpVenueLabel(venue)} for this wallet: one extra signature, no gas. It lasts 7 days, then your next order renews it.`
+                    : `Your first order also turns on ${perpVenueLabel(venue)} trading for this wallet.`}
+                </div>
               )}
+
+              <Button type="submit" block loading={submitting} disabled={!quantity}>
+                {side === 'buy' ? `Long ${symbol}` : `Short ${symbol}`}
+              </Button>
             </form>
 
             {/* Book / Trades / Funding Tabs */}
