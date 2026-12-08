@@ -14,7 +14,8 @@ test('creates a new wallet with phrase confirmation, locks and unlocks', async (
   await page.getByRole('button', { name: 'Continue' }).click();
 
   // Fill the three requested words.
-  for (const label of await page.getByText(/^Word #\d+$/).allInnerTexts()) {
+  // textContent, not innerText: field labels are uppercased by CSS.
+  for (const label of await page.getByText(/^Word #\d+$/).allTextContents()) {
     const n = Number(label.replace('Word #', ''));
     await page.getByLabel(label, { exact: true }).fill(words[n - 1]);
   }

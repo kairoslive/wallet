@@ -108,7 +108,7 @@ export function AddFundsSheet({
       {phase.kind === 'done' && (
         <div className="stack">
           <div className="result" data-testid="deposit-done">
-            <div style={{ fontWeight: 700 }}>pUSD added</div>
+            <div style={{ fontWeight: 600 }}>pUSD added</div>
             <div className="small muted">Your trading balance is updated.</div>
           </div>
           <Button onClick={onClose}>Done</Button>
@@ -134,7 +134,7 @@ function Progress({ title, body }: { title: string; body: string }) {
       data-testid="deposit-progress"
     >
       <Spinner size={28} />
-      <div style={{ fontWeight: 700 }}>{title}</div>
+      <div style={{ fontWeight: 600 }}>{title}</div>
       <div className="small muted">{body}</div>
     </div>
   );
@@ -264,7 +264,7 @@ function CryptoDeposit({
       <Field label="Pay with">
         <button
           className="list-item"
-          style={{ border: '1px solid var(--line)', borderRadius: 12, padding: '8px 12px' }}
+          style={{ border: '1px solid var(--line)', borderRadius: 'var(--radius-m)', padding: '8px 12px' }}
           onClick={() => setPicking(true)}
         >
           {selected && <TokenIcon token={selected} network={network} size={32} />}
@@ -398,7 +398,7 @@ function CardDeposit({ onPhase }: { onPhase: (p: Phase) => void }) {
               </div>
             </div>
             <div className="end">
-              <div className="num" style={{ fontWeight: 650 }}>
+              <div className="num" style={{ fontWeight: 550 }}>
                 {Number(q.outputAmount).toFixed(2)} pUSD
               </div>
               <div className="sub">you receive</div>

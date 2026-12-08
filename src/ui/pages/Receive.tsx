@@ -20,7 +20,7 @@ export function Receive() {
   useEffect(() => {
     if (!address) return;
     let stale = false;
-    QRCode.toDataURL(address, { margin: 1, width: 400, color: { dark: '#1a2233', light: '#ffffff' } })
+    QRCode.toDataURL(address, { margin: 1, width: 400, color: { dark: '#0b0b0d', light: '#ffffff' } })
       .then((url) => !stale && setQr(url))
       .catch(() => !stale && setQr(undefined));
     return () => {

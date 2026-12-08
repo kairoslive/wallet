@@ -99,9 +99,15 @@ export function PerpMarket() {
 
   useEffect(() => {
     if (detailTab === 'trades' && trades.length === 0) {
-      api.perpTrades(venue, mdInstrument, 20).then(setTrades).catch(() => {});
+      api
+        .perpTrades(venue, mdInstrument, 20)
+        .then(setTrades)
+        .catch(() => {});
     } else if (detailTab === 'funding' && funding.length === 0) {
-      api.perpFunding(venue, mdInstrument, 12).then(setFunding).catch(() => {});
+      api
+        .perpFunding(venue, mdInstrument, 12)
+        .then(setFunding)
+        .catch(() => {});
     }
   }, [detailTab, venue, mdInstrument, trades.length, funding.length]);
 
@@ -199,7 +205,7 @@ export function PerpMarket() {
       <div className="screen-body stack" style={{ gap: 12, paddingTop: 6 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
           <div>
-            <div className="num" style={{ fontSize: 24, fontWeight: 700, letterSpacing: '-0.02em' }}>
+            <div className="num" style={{ fontSize: 24, fontWeight: 600, letterSpacing: '-0.02em' }}>
               ${fmtPrice(snapshot?.markPrice)}
             </div>
             <div className="muted" style={{ fontSize: 12 }}>
@@ -234,7 +240,9 @@ export function PerpMarket() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <span className="muted" style={{ fontSize: 11 }}>
                   Oracle ${fmtPrice(snapshot?.oraclePrice)} · OI{' '}
-                  {snapshot?.openInterest !== undefined ? snapshot.openInterest.toLocaleString('en-US', { maximumFractionDigits: 1 }) : '—'}
+                  {snapshot?.openInterest !== undefined
+                    ? snapshot.openInterest.toLocaleString('en-US', { maximumFractionDigits: 1 })
+                    : '—'}
                 </span>
                 <div style={{ display: 'flex', gap: 4 }}>
                   {(['15m', '1h', '4h', '1d'] as Interval[]).map((iv) => (
@@ -245,7 +253,9 @@ export function PerpMarket() {
                       style={{
                         padding: '2px 6px',
                         fontSize: 11,
-                        ...(interval === iv ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent-hi)' } : {}),
+                        ...(interval === iv
+                          ? { background: 'var(--surface-3)', borderColor: 'var(--dim)', color: 'var(--ink)' }
+                          : {}),
                       }}
                       onClick={() => setInterval(iv)}
                     >
@@ -285,8 +295,8 @@ export function PerpMarket() {
                   style={{
                     background: side === 'buy' ? 'var(--yes-soft)' : 'transparent',
                     color: side === 'buy' ? 'var(--yes-ink)' : 'var(--muted)',
-                    border: side === 'buy' ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid transparent',
-                    borderRadius: 9,
+                    border: side === 'buy' ? '1px solid rgba(106, 168, 132, 0.35)' : '1px solid transparent',
+                    borderRadius: 'var(--radius-s)',
                     padding: '7px 0',
                     fontWeight: 600,
                     cursor: 'pointer',
@@ -300,8 +310,8 @@ export function PerpMarket() {
                   style={{
                     background: side === 'sell' ? 'var(--no-soft)' : 'transparent',
                     color: side === 'sell' ? 'var(--no-ink)' : 'var(--muted)',
-                    border: side === 'sell' ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid transparent',
-                    borderRadius: 9,
+                    border: side === 'sell' ? '1px solid rgba(192, 113, 106, 0.35)' : '1px solid transparent',
+                    borderRadius: 'var(--radius-s)',
                     padding: '7px 0',
                     fontWeight: 600,
                     cursor: 'pointer',
@@ -321,7 +331,7 @@ export function PerpMarket() {
                       className="chip"
                       style={
                         orderType === t
-                          ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent-hi)' }
+                          ? { background: 'var(--surface-3)', borderColor: 'var(--dim)', color: 'var(--ink)' }
                           : undefined
                       }
                       onClick={() => {
@@ -343,7 +353,7 @@ export function PerpMarket() {
                       {marginMode === 'cross' ? 'Cross' : 'Isolated'}
                     </button>
                   )}
-                  <span className="chip num" style={{ color: 'var(--accent-hi)' }}>
+                  <span className="chip num" style={{ color: 'var(--ink-2)' }}>
                     {leverage}x
                   </span>
                 </div>
@@ -499,11 +509,15 @@ export function PerpMarket() {
               <div className="stack num" style={{ gap: 4, fontSize: 12 }}>
                 {trades.slice(0, 15).map((t) => (
                   <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: t.side === 'buy' ? 'var(--yes-ink)' : t.side === 'sell' ? 'var(--no-ink)' : 'var(--ink)' }}>
+                    <span
+                      style={{ color: t.side === 'buy' ? 'var(--yes-ink)' : t.side === 'sell' ? 'var(--no-ink)' : 'var(--ink)' }}
+                    >
                       ${fmtPrice(t.price)}
                     </span>
                     <span>{t.quantity}</span>
-                    <span className="muted">{new Date(t.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                    <span className="muted">
+                      {new Date(t.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    </span>
                   </div>
                 ))}
                 {!trades.length && <div className="muted">No recent trades.</div>}
@@ -514,7 +528,9 @@ export function PerpMarket() {
               <div className="stack num" style={{ gap: 4, fontSize: 12 }}>
                 {funding.slice(0, 12).map((f, i) => (
                   <div key={i} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span className="muted">{new Date(f.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                    <span className="muted">
+                      {new Date(f.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    </span>
                     <span style={{ color: f.rate >= 0 ? 'var(--yes-ink)' : 'var(--no-ink)' }}>{fmtFunding(f.rate)}</span>
                   </div>
                 ))}
@@ -531,7 +547,10 @@ export function PerpMarket() {
 function MiniCandleChart({ candles }: { candles: PerpCandle[] }) {
   if (candles.length < 2) {
     return (
-      <div className="muted" style={{ height: 64, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12 }}>
+      <div
+        className="muted"
+        style={{ height: 64, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12 }}
+      >
         No candle history
       </div>
     );
@@ -552,7 +571,7 @@ function MiniCandleChart({ candles }: { candles: PerpCandle[] }) {
   const up = closes[closes.length - 1] >= closes[0];
   return (
     <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 64, display: 'block' }} aria-hidden="true">
-      <polyline fill="none" stroke={up ? '#807DFE' : '#EF4444'} strokeWidth="2" strokeLinejoin="round" points={pts} />
+      <polyline fill="none" stroke={up ? 'var(--pos)' : 'var(--neg)'} strokeWidth="1.5" strokeLinejoin="round" points={pts} />
     </svg>
   );
 }

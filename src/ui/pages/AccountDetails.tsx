@@ -231,7 +231,7 @@ function NameEditor({ account }: { account: Account }) {
     return (
       <div className="row" style={{ padding: '8px 0' }}>
         <Avatar seed={account.evmAddress ?? account.solanaAddress ?? account.id} size={40} />
-        <div className="ellipsis" style={{ flex: 1, fontSize: 18, fontWeight: 700 }}>
+        <div className="ellipsis" style={{ flex: 1, fontSize: 18, fontWeight: 600 }}>
           {account.name}
         </div>
         <button

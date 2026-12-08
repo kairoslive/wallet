@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Portfolio } from '../../core/wallet/service';
 import type { Account, Network, TxRecord } from '../../core/types';
 import { formatAmount, formatUsd, shortAddress } from '../../core/format';
@@ -73,6 +73,7 @@ export function Home() {
 
   if (!account) return null;
   const supportsSwap = selectedNetwork === 'all' || !!network?.lifiChainId;
+  const actionCount = state.settings.apis.kairosEnabled ? 6 : 4;
 
   return (
     <div className="screen">
@@ -90,12 +91,6 @@ export function Home() {
           <Icon name="chevronDown" size={14} />
         </button>
         <div className="spacer" />
-        <button className="chip" onClick={() => setSheet('network')} aria-label="Select network">
-          {network ? <NetworkDot network={network} /> : <Icon name="layers" size={14} />}
-          <span className="ellipsis" style={{ maxWidth: 92 }}>
-            {network?.name ?? 'All networks'}
-          </span>
-        </button>
         <button
           className="icon-btn"
           aria-label="Open in tab"
@@ -110,8 +105,16 @@ export function Home() {
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-        <div className="balance">
-          <AddressLine account={account} network={network} />
+        <div className="balance frame-ticks">
+          <span className="ticks" aria-hidden="true" />
+          <div className="eyebrow">
+            <span className="label">Portfolio value</span>
+            <button className="network-switch label" onClick={() => setSheet('network')} aria-label="Select network">
+              {network ? <NetworkDot network={network} size={6} /> : <Icon name="layers" size={12} />}
+              <span className="ellipsis">{network?.name ?? 'All networks'}</span>
+              <Icon name="chevronDown" size={12} />
+            </button>
+          </div>
           <div className="total num" data-testid="total-balance">
             {portfolio ? (
               formatUsd(total, { hero: true })
@@ -119,9 +122,10 @@ export function Home() {
               <span className="skeleton" style={{ display: 'inline-block', width: 140, height: 36 }} />
             )}
           </div>
+          <AddressLine account={account} network={network} />
         </div>
 
-        <div className="actions">
+        <div className="actions" style={{ '--cols': actionCount <= 4 ? actionCount : 3 } as CSSProperties}>
           <Action icon="send" label="Send" onClick={() => navigate('/send', { network: network?.id })} />
           <Action icon="receive" label="Receive" onClick={() => navigate('/receive', { network: network?.id })} />
           <Action icon="swap" label="Swap" disabled={!supportsSwap} onClick={() => navigate('/swap', { network: network?.id })} />
@@ -187,7 +191,7 @@ export function Home() {
                         </div>
                       </div>
                       <div className="end">
-                        <div className="num" style={{ fontWeight: 650 }}>
+                        <div className="num" style={{ fontWeight: 550 }}>
                           {formatAmount(b.balance, b.decimals)}
                         </div>
                         <div className="sub num">{formatUsd(b.valueUsd)}</div>
@@ -236,9 +240,7 @@ function Action({
 }) {
   return (
     <button className="action" onClick={onClick} disabled={disabled}>
-      <span className="circle">
-        <Icon name={icon} size={20} />
-      </span>
+      <Icon name={icon} size={15} />
       {label}
     </button>
   );
@@ -250,12 +252,10 @@ function AddressLine({ account, network }: { account: Account; network?: Network
   if (account.solanaAddress && (!network || network.type === 'solana'))
     rows.push({ label: 'Solana', address: account.solanaAddress });
   return (
-    <div className="row" style={{ gap: 4, marginBottom: 6, flexWrap: 'wrap' }}>
+    <div className="addresses">
       {rows.map((r) => (
-        <span key={r.label} className="row muted small" style={{ gap: 0 }}>
-          <span>
-            {r.label} {shortAddress(r.address)}
-          </span>
+        <span key={r.label} className="addr">
+          <b>{r.label}</b> {shortAddress(r.address)}
           <CopyButton text={r.address} label={`Copy ${r.label} address`} />
         </span>
       ))}
@@ -365,7 +365,7 @@ function Activity({ account, networkId, networks }: { account: Account; networkI
                 </div>
               </div>
               {t.amount && t.amount !== '0' && t.kind !== 'swap' && (
-                <div className={`end num ${t.direction === 'in' ? 'pos' : ''}`} style={{ fontWeight: 650 }}>
+                <div className={`end num ${t.direction === 'in' ? 'pos' : ''}`} style={{ fontWeight: 550 }}>
                   {sign}
                   {t.amount} {t.symbol}
                 </div>

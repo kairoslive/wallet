@@ -163,16 +163,30 @@ function hash32(s: string): number {
   return h >>> 0;
 }
 
-/** Two overlapping circles whose hues come from the account's addresses — the wallet's visual signature. */
+/**
+ * A mirrored 5×5 pixel mark in white-alpha steps, derived from the account's address: the wallet's
+ * visual signature, monochrome to sit inside the Kairos palette.
+ */
 export function Avatar({ seed, size = 32 }: { seed: string; size?: number }) {
   const h = hash32(seed || 'x');
-  const hue1 = h % 360;
-  const hue2 = (hue1 + 70 + ((h >>> 9) % 120)) % 360;
-  const r = size * 0.36;
+  const h2 = hash32(`${seed}:shade`);
+  const cells: { x: number; y: number; o: number }[] = [];
+  for (let y = 0; y < 5; y++) {
+    for (let x = 0; x < 3; x++) {
+      const bit = y * 3 + x;
+      if (!((h >>> bit) & 1)) continue;
+      const o = [0.32, 0.55, 0.85][(h2 >>> (bit * 2)) % 3];
+      cells.push({ x, y, o });
+      if (x < 2) cells.push({ x: 4 - x, y, o });
+    }
+  }
   return (
-    <svg className="avatar" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
-      <circle cx={size * 0.38} cy={size / 2} r={r} fill={`hsl(${hue1} 72% 56%)`} />
-      <circle cx={size * 0.62} cy={size / 2} r={r} fill={`hsl(${hue2} 70% 62%)`} fillOpacity={0.88} />
+    <svg className="avatar" width={size} height={size} viewBox="0 0 7 7" aria-hidden="true" shapeRendering="crispEdges">
+      <rect width="7" height="7" fill="#1b1b1f" />
+      {cells.map((c, i) => (
+        <rect key={i} x={c.x + 1} y={c.y + 1} width="1" height="1" fill="#e9e9ec" fillOpacity={c.o} />
+      ))}
+      <rect x="0.04" y="0.04" width="6.92" height="6.92" fill="none" stroke="#2c2c32" strokeWidth="0.08" />
     </svg>
   );
 }
@@ -191,10 +205,9 @@ export function TokenIcon({
   size?: number;
 }) {
   const [broken, setBroken] = useState(false);
-  const color = `hsl(${hash32(token.symbol) % 360} 45% 52%)`;
   return (
     <div className="token-icon" style={{ width: size, height: size }}>
-      <div className="face" style={{ background: color, width: size, height: size, fontSize: size / 3 }}>
+      <div className="face" style={{ width: size, height: size, fontSize: size / 3.4 }}>
         {token.logoURI && !broken && /^https:\/\//.test(token.logoURI) ? (
           <img src={token.logoURI} alt="" onError={() => setBroken(true)} />
         ) : (

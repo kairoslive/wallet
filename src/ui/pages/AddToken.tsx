@@ -138,7 +138,7 @@ export function AddToken() {
             <div className="row">
               <TokenIcon token={{ ...found, symbol: symbol || found.symbol }} network={network} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 650 }} className="ellipsis">
+                <div style={{ fontWeight: 550 }} className="ellipsis">
                   {found.name}
                 </div>
                 <div className="small muted">{found.decimals} decimals</div>

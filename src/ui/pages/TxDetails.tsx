@@ -62,7 +62,7 @@ export function TxDetails() {
       <TopBar title="Transaction" />
       <div className="screen-body stack">
         <div>
-          <div style={{ fontSize: 18, fontWeight: 750 }}>{tx.title}</div>
+          <div style={{ fontSize: 18, fontWeight: 600 }}>{tx.title}</div>
           <div className="row small muted" style={{ gap: 6, marginTop: 2 }}>
             <span>{tx.timestamp ? new Date(tx.timestamp).toLocaleString() : 'Unknown date'}</span>
             {tx.status === 'confirmed' ? <span className="pos">Confirmed</span> : <StatusPill status={tx.status} />}

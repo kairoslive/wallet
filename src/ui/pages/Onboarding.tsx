@@ -14,40 +14,41 @@ type Step =
   | { kind: 'password'; mnemonic?: string; privateKey?: { chainType: ChainType; key: string }; backedUp: boolean }
   | { kind: 'done' };
 
-export function WalletMark({ size = 56 }: { size?: number }) {
+/** The Kairos wing. White by default, as in the kairos.trade nav; `brand` uses the violet gradient. */
+export function WalletMark({ size = 56, tone = 'white' }: { size?: number; tone?: 'white' | 'brand' }) {
+  const fill = tone === 'brand' ? 'url(#kairos-wing-grad)' : '#e9e9ec';
   return (
-    <svg width={size} height={size} viewBox="0 0 128 128" aria-hidden="true">
+    <svg width={size * 0.84} height={size} viewBox="-20 -20 1650 1990" aria-hidden="true">
       <defs>
         <linearGradient id="kairos-wing-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1966">
           <stop offset="0" stopColor="#807DFE" />
           <stop offset="1" stopColor="#B6B5F1" />
         </linearGradient>
       </defs>
-      <rect width="128" height="128" rx="28" fill="#13131D" stroke="#2A2A42" strokeWidth="2" />
-      <g transform="translate(26 18) scale(0.047)">
+      <g>
         <path
           d="M9.12 1471.39 L263.19 1141.41 A46.80 46.80 0 0 0 272.12 1121.42 L339.43 759.45 A46.80 46.80 0 0 1 360.72 728.27 L1520.69 6.64 A46.80 46.80 0 0 1 1589.51 62.05 L1500.38 312.86 A46.80 46.80 0 0 1 1478.51 338.37 L555.16 836.86 A46.80 46.80 0 0 0 531.93 866.95 L426.57 1298.87 A46.80 46.80 0 0 1 411.89 1323.03 L114.07 1583.08 A46.80 46.80 0 0 1 46.29 1576.48 L9.20 1528.59 A46.80 46.80 0 0 1 9.12 1471.39Z"
-          fill="url(#kairos-wing-grad)"
+          fill={fill}
         />
         <path
           d="M652.35 892.15 L1361.05 513.92 A46.80 46.80 0 0 1 1427.14 571.01 L1355.10 771.78 A46.80 46.80 0 0 1 1326.08 800.29 L679.18 1019.62 A46.80 46.80 0 0 1 618.69 964.18 L628.93 922.32 A46.80 46.80 0 0 1 652.35 892.15Z"
-          fill="url(#kairos-wing-grad)"
+          fill={fill}
         />
         <path
           d="M595.00 1148.59 L1214.66 948.29 A46.80 46.80 0 0 1 1270.47 1014.61 L1186.85 1173.54 A46.80 46.80 0 0 1 1152.32 1198.04 L607.98 1279.00 A46.80 46.80 0 0 1 555.29 1223.12 L563.58 1183.53 A46.80 46.80 0 0 1 595.00 1148.59Z"
-          fill="url(#kairos-wing-grad)"
+          fill={fill}
         />
         <path
           d="M503.04 1387.88 L972.86 1340.01 A46.80 46.80 0 0 1 1012.21 1418.08 L881.35 1561.76 A46.80 46.80 0 0 1 834.02 1575.28 L495.05 1479.47 A46.80 46.80 0 0 1 503.04 1387.88Z"
-          fill="url(#kairos-wing-grad)"
+          fill={fill}
         />
         <path
           d="M277.34 1569.16 L306.07 1545.04 A46.80 46.80 0 0 1 352.53 1537.05 L648.00 1647.40 A46.80 46.80 0 0 1 658.21 1729.76 L531.02 1817.56 A46.80 46.80 0 0 1 473.45 1814.12 L276.44 1640.08 A46.80 46.80 0 0 1 277.34 1569.16Z"
-          fill="url(#kairos-wing-grad)"
+          fill={fill}
         />
         <path
           d="M289.96 1792.15 L363.42 1851.46 A46.80 46.80 0 0 1 365.96 1922.08 L331.74 1954.02 A46.80 46.80 0 0 1 256.81 1938.30 L217.57 1847.05 A46.80 46.80 0 0 1 289.96 1792.15Z"
-          fill="url(#kairos-wing-grad)"
+          fill={fill}
         />
       </g>
     </svg>
@@ -64,27 +65,33 @@ export function Onboarding() {
   switch (step.kind) {
     case 'welcome':
       return (
-        <div className="screen">
-          <div className="screen-body stack" style={{ justifyContent: 'center' }}>
-            <div className="stack" style={{ gap: 12, marginBottom: 28 }}>
-              <WalletMark size={72} />
-              <h1 style={{ margin: 0, fontSize: 30, letterSpacing: '-0.03em', lineHeight: 1.1 }}>
-                Kairos Wallet
-              </h1>
-              <p className="ink2" style={{ margin: 0 }}>
-                Trade prediction markets, perpetual futures, and spot across Ethereum and Solana from one self-custodial wallet.
-                Your keys stay encrypted on this device.
-              </p>
+        <div className="screen welcome">
+          <div className="welcome-nav">
+            <WalletMark size={22} />
+            <span className="label">Kairos Wallet</span>
+          </div>
+          <div className="screen-body stack welcome-body">
+            <div className="welcome-hero frame-ticks">
+              <span className="ticks" aria-hidden="true" />
+              <span className="label">Self-custodial · EVM + Solana</span>
+              <h1>The wallet for prediction markets and perps.</h1>
+              <p>Trade predictions, perpetual futures and spot from one wallet. Your keys stay encrypted on this device.</p>
             </div>
-            <Button block onClick={async () => setStep({ kind: 'show-phrase', mnemonic: await api.generateMnemonic(12) })}>
-              Create a new wallet
-            </Button>
-            <Button block variant="secondary" onClick={() => setStep({ kind: 'import-phrase' })}>
-              Import recovery phrase
-            </Button>
-            <button className="link-btn" style={{ alignSelf: 'center' }} onClick={() => setStep({ kind: 'import-key' })}>
-              Import a private key instead
-            </button>
+            <div className="stack" style={{ gap: 8 }}>
+              <Button block onClick={async () => setStep({ kind: 'show-phrase', mnemonic: await api.generateMnemonic(12) })}>
+                Create a new wallet
+              </Button>
+              <Button block variant="secondary" onClick={() => setStep({ kind: 'import-phrase' })}>
+                Import recovery phrase
+              </Button>
+              <button
+                className="link-btn small"
+                style={{ alignSelf: 'center', marginTop: 6 }}
+                onClick={() => setStep({ kind: 'import-key' })}
+              >
+                Import a private key instead
+              </button>
+            </div>
           </div>
         </div>
       );

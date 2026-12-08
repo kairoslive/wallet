@@ -256,7 +256,7 @@ function RequestView({
           <div className="row" style={{ marginBottom: 6 }}>
             <TokenIcon token={t} />
             <div>
-              <div className="title" style={{ fontWeight: 700 }}>
+              <div className="title" style={{ fontWeight: 600 }}>
                 {t.symbol}
               </div>
               <div className="small muted">{t.name}</div>
@@ -336,12 +336,12 @@ function SiteBadge({ origin }: { origin: string }) {
         style={{
           width: 28,
           height: 28,
-          borderRadius: 8,
+          borderRadius: 'var(--radius-s)',
           background: 'var(--surface-2)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          fontWeight: 750,
+          fontWeight: 600,
         }}
       >
         {host
@@ -350,7 +350,7 @@ function SiteBadge({ origin }: { origin: string }) {
           .toUpperCase()}
       </span>
       <div style={{ minWidth: 0 }}>
-        <div className="ellipsis" style={{ fontWeight: 700 }} data-testid="approval-origin">
+        <div className="ellipsis" style={{ fontWeight: 600 }} data-testid="approval-origin">
           {host}
         </div>
         {insecure && <div className="small neg">Not secure (http)</div>}
@@ -364,7 +364,7 @@ function AccountRow({ account, address }: { account?: Account; address?: string 
     <div className="row panel" style={{ padding: '8px 12px' }}>
       <Avatar seed={account?.evmAddress ?? account?.solanaAddress ?? address ?? ''} size={28} />
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontWeight: 650 }}>{account?.name ?? 'Account'}</div>
+        <div style={{ fontWeight: 550 }}>{account?.name ?? 'Account'}</div>
         <div className="small muted">{shortAddress(address ?? '', 6)}</div>
       </div>
     </div>

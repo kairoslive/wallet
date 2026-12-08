@@ -180,7 +180,7 @@ export function PredictSearch() {
             {!results && !error && <ListSkeleton rows={5} />}
             {results && !results.length && (
               <div className="empty-search">
-                <div style={{ fontWeight: 700 }}>No markets for “{q}”</div>
+                <div style={{ fontWeight: 600 }}>No markets for “{q}”</div>
                 <div className="small muted">Try fewer words, or a team, ticker or person.</div>
               </div>
             )}

@@ -398,7 +398,7 @@ function YourPosition({
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="row" style={{ gap: 8 }}>
               <span className={`outcome-pill ${toneOf(market, s.name)}`}>{s.name}</span>
-              <span className="num nowrap" style={{ fontWeight: 700 }}>
+              <span className="num nowrap" style={{ fontWeight: 600 }}>
                 {fmtShares(shares)} shares
               </span>
             </div>
@@ -407,9 +407,9 @@ function YourPosition({
             </div>
           </div>
           <div className="nowrap num" style={{ textAlign: 'right' }}>
-            <div style={{ fontWeight: 750 }}>{value > 0 ? usd(value) : '—'}</div>
+            <div style={{ fontWeight: 600 }}>{value > 0 ? usd(value) : '—'}</div>
             {pnl !== undefined && (
-              <div className={`small ${pnl >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 650 }}>
+              <div className={`small ${pnl >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 550 }}>
                 {pnl >= 0 ? '+' : '−'}${Math.abs(pnl).toFixed(2)}
               </div>
             )}
@@ -755,7 +755,7 @@ function TradePanel({
 
       <div>
         <div className="row small" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-          <label htmlFor="trade-amount" className="muted" style={{ fontWeight: 650 }}>
+          <label htmlFor="trade-amount" className="muted" style={{ fontWeight: 550 }}>
             {side === 'buy' ? 'Amount' : 'Shares'}
           </label>
           {side === 'buy' && status && (
@@ -1917,7 +1917,7 @@ function ResolvedBanner({ market }: { market: MarketDetail }) {
     <div className={`resolve-banner ${d.stage}`} data-testid="resolution-banner">
       <Icon name={d.stage === 'resolved' ? 'check' : 'clock'} size={16} />
       <div>
-        <div style={{ fontWeight: 700 }}>{d.title}</div>
+        <div style={{ fontWeight: 600 }}>{d.title}</div>
         {d.detail && <div className="small">{d.detail}</div>}
       </div>
     </div>
@@ -1937,7 +1937,7 @@ function About({ market }: { market: MarketDetail }) {
         <div className={`resolve-status ${d.stage}`} data-testid="resolution-status">
           <div className="row" style={{ gap: 8 }}>
             <span className={`resolve-dot ${d.stage}`} aria-hidden />
-            <span style={{ fontWeight: 700 }}>{d.title}</span>
+            <span style={{ fontWeight: 600 }}>{d.title}</span>
           </div>
           {d.detail && (
             <div className="small muted" style={{ marginLeft: 16 }}>
@@ -1960,7 +1960,7 @@ function About({ market }: { market: MarketDetail }) {
       )}
       {rules?.description && (
         <div>
-          <div className="small muted" style={{ fontWeight: 650, marginBottom: 4 }}>
+          <div className="small muted" style={{ fontWeight: 550, marginBottom: 4 }}>
             Rules
           </div>
           <p className={`rules ${more ? 'open' : ''}`} data-testid="market-rules">
