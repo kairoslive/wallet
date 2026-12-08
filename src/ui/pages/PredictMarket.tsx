@@ -1416,7 +1416,7 @@ function RouteSheet({
           ) : (
             <div className="kv">
               <span>Kairos fees</span>
-              <span>Added per fill, paid later</span>
+              <span>Added per fill, paid right after</span>
             </div>
           )}
           <div className="kv">

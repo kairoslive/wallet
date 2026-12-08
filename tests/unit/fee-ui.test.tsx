@@ -1,9 +1,9 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { FeeBlockedNotice } from '../../src/ui/components/PredictionFees';
+import { FeeBlockedNotice, FeeVenueCard } from '../../src/ui/components/PredictionFees';
 import { PredictionOrderError } from '../../src/core/predictions/execution';
-import type { FeeSettlement } from '../../src/core/predictions/fees';
+import type { FeeSettlement, VenueFees } from '../../src/core/predictions/fees';
 
 /**
  * A buy refused for unpaid fees pays them on its own, once: the refusal can't loop it into paying
@@ -100,4 +100,46 @@ it.each([
   expect((await screen.findByTestId('settle-waiting')).textContent).toContain(reason);
   expect(mocks.pay).not.toHaveBeenCalled();
   expect(screen.getByTestId('settle-approve').textContent).toMatch(/^Pay \$/);
+});
+
+// ------------------------------------------------------------------ the payment the wallet makes after a trade
+
+const row = (o: Partial<VenueFees> = {}): VenueFees => ({
+  venue: 'polymarket',
+  holdingWallet: '0x26ca00000000000000000000000000000000e90b',
+  assetKey: 'evm:137:0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb',
+  decimals: 6,
+  owedRaw: '400000',
+  thresholdRaw: '10000000',
+  settlementBlocking: true,
+  settlement: null,
+  ...o,
+});
+
+it('shows the wallet paying a trade’s fees on its own, with nothing to click', () => {
+  render(<FeeVenueCard accountId="a" row={row({ auto: { phase: 'paying' } })} />);
+  expect(screen.getByTestId('fee-auto-paying').textContent).toContain('on its own');
+  expect(screen.queryByTestId('settle-polymarket')).toBeNull();
+  expect(mocks.open).not.toHaveBeenCalled();
+});
+
+it('says why that payment waits for the user, and offers Settle now', () => {
+  const message = 'Fee payments over $100 wait for you. Check it, then pay.';
+  render(<FeeVenueCard accountId="a" row={row({ auto: { phase: 'waiting', message } })} />);
+  expect(screen.getByTestId('fee-auto-waiting').textContent).toContain(
+    `couldn’t pay this on its own after your trade. ${message}`,
+  );
+  expect(screen.getByTestId('settle-polymarket').textContent).toBe('Settle now');
+});
+
+it('follows the payment once Kairos has it', async () => {
+  const submitted: FeeSettlement = { ...settlement('400000'), status: 'submitted' };
+  mocks.read.mockResolvedValue(submitted);
+  const view = render(<FeeVenueCard accountId="a" row={row({ auto: { phase: 'paying' } })} />);
+  view.rerender(<FeeVenueCard accountId="a" row={row({ settlement: submitted })} />);
+  await waitFor(() => expect(screen.getByTestId('settle-panel').getAttribute('data-phase')).toBe('confirming'));
+  expect(screen.queryByTestId('fee-auto-paying')).toBeNull();
+  // It was already paid: the card only reads it.
+  expect(mocks.open).not.toHaveBeenCalled();
+  expect(mocks.pay).not.toHaveBeenCalled();
 });

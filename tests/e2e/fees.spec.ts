@@ -102,6 +102,8 @@ let blockBuys: boolean;
 /** The next Polymarket answer arrives too late: Kairos expires the settlement (410). */
 let expireNextAnswer: boolean;
 let orderSignatures: number;
+/** What each placed order adds to the Polymarket fees owed, as its fill would. */
+let feePerFill: bigint;
 
 const view = (s: Settlement) => {
   const poly = s.venue === 'polymarket';
@@ -345,6 +347,7 @@ test.beforeAll(async () => {
       }
       if (p === '/v3/actions/order') {
         orderSignatures++;
+        owed.polymarket += feePerFill;
         return json({
           id: 'order',
           type: 'order',
@@ -445,6 +448,7 @@ test.beforeEach(() => {
   blockBuys = false;
   expireNextAnswer = false;
   orderSignatures = 0;
+  feePerFill = 0n;
 });
 
 /** A fresh wallet pointed at the stand-ins, with every other network off. */
@@ -577,6 +581,28 @@ test('pays the fees by itself when a buy is refused for them, then shows the buy
   await page.getByTestId('place-order').click();
   await expect(page.getByTestId('order-result')).toContainText('Order placed');
   expect(orderSignatures).toBe(1);
+});
+
+test('pays a trade’s fee by itself right after the order is placed', async ({ openWallet }) => {
+  owed = { polymarket: 0n, predictfun: 0n };
+  feePerFill = 37_500n;
+  const page = await setUp(openWallet);
+  await go(page, `/predict/market?id=${MARKET_ID}`);
+  await expect(page.getByTestId('market-title')).toContainText('rain in Lisbon', { timeout: 30_000 });
+  await page.getByLabel('Order type').selectOption('limit');
+  await page.getByLabel('Limit price (¢)').fill('50');
+  await page.locator('#trade-amount').fill('5');
+  await page.getByTestId('review-order').click();
+  await expect(page.getByTestId('estimated-fee')).toContainText('paid right after', { timeout: 30_000 });
+  await page.getByTestId('place-order').click();
+  await expect(page.getByTestId('order-result')).toContainText('Order placed');
+
+  // Nothing else is clicked: the wallet opens, signs and follows the payment from the background.
+  await expect.poll(() => settlements.map((s) => `${s.status} ${s.amountRaw}`), { timeout: 30_000 }).toEqual(['confirmed 37500']);
+  expect(owed.polymarket).toBe(0n);
+  await go(page, '/predict/fees');
+  await expect(page.getByTestId('fee-venue-polymarket').getByTestId('fee-owed')).toContainText('$0.00');
+  await expect(page.getByTestId('settle-polymarket')).toHaveCount(0);
 });
 
 test('asks before paying more than it showed', async ({ openWallet }) => {

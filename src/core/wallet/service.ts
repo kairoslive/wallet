@@ -130,6 +130,7 @@ import {
   verifySettlement,
   feeUsd as feeDollars,
   type EstimatedFee,
+  type FeeAuto,
   type FeeBlock,
   type FeePayment,
   type FeeSettlement,
@@ -137,7 +138,7 @@ import {
   type FeeVenue,
   type VenueFees,
 } from '../predictions/fees';
-import type { FeeOpenResult } from '../predictions/feeFlow';
+import { autoPayBlocker, type FeeOpenResult } from '../predictions/feeFlow';
 import {
   ARBITRUM_USDC,
   HYPERLIQUID_BRIDGE,
@@ -413,7 +414,34 @@ export interface WalletServiceOptions {
   session?: KVStore;
   fetchFn?: Fetch;
   pbkdf2Iterations?: number;
+  /**
+   * Pay trading fees right after each trade, without a click (the extension turns this on). `true`
+   * uses {@link FEE_AUTO_TIMING}.
+   */
+  autoSettleFees?: boolean | FeeAutoTiming;
 }
+
+/** When the wallet looks for, and follows, the fees of a trade it just placed. */
+export interface FeeAutoTiming {
+  /** Waits between reads of what's owed after a trade: fills book their fees a few seconds after they land. */
+  watchMs: number[];
+  /** Wait between reads of a payment on its way. */
+  pollMs: number;
+  /** How long a payment is followed before it is left to confirm on its own. */
+  followMs: number;
+}
+
+/** About 45 seconds of looking for a trade's fees; every wait is short enough to keep the worker awake. */
+export const FEE_AUTO_TIMING: FeeAutoTiming = {
+  watchMs: [1_500, 2_500, 5_000, 10_000, 12_000, 14_000],
+  pollMs: 2_500,
+  followMs: 10 * 60_000,
+};
+
+/** Payments one look for fees makes per venue: the trade's own, and one more for fills booked after it. */
+const FEE_AUTO_PAYMENTS = 2;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export class WalletService {
   private key?: CryptoKey;
@@ -429,6 +457,7 @@ export class WalletService {
   private readonly kairosLoginsMemory = new Map<string, WalletCredentials>();
   private readonly fetchFn: Fetch;
   private readonly iterations?: number;
+  private readonly feeAutoTiming?: FeeAutoTiming;
   private tokenListCache = new Map<string, { at: number; tokens: ListedToken[] }>();
   /** Listeners notified when accounts/lock state change (used for dApp events). */
   private listeners = new Set<(event: 'lock' | 'unlock' | 'accounts' | 'settings') => void>();
@@ -438,6 +467,7 @@ export class WalletService {
     this.session = opts.session;
     this.fetchFn = opts.fetchFn ?? ((...a) => fetch(...a));
     this.iterations = opts.pbkdf2Iterations;
+    this.feeAutoTiming = opts.autoSettleFees === true ? FEE_AUTO_TIMING : opts.autoSettleFees || undefined;
   }
 
   onChange(fn: (event: 'lock' | 'unlock' | 'accounts' | 'settings') => void): () => void {
@@ -2178,6 +2208,7 @@ export class WalletService {
     const acct = await this.predictionAccount(accountId);
     if (reviewed.running) throw new Error('This plan is already being submitted.');
     reviewed.running = true;
+    let signed = false;
     try {
       const holdingWallet =
         reviewed.plan.venue === 'polymarket' ? await this.tradingWalletOf(cfg, acct.evmAddress) : acct.evmAddress;
@@ -2211,6 +2242,7 @@ export class WalletService {
         market: reviewed.action.market,
         createdAt: Date.now(),
       });
+      signed = true;
       return await client.run(reviewed.input, {
         idempotencyKey: reviewed.idempotencyKey,
         maxDebitRaw: reviewed.plan.tradeBudget.maxDebitRaw,
@@ -2220,6 +2252,8 @@ export class WalletService {
       throw error;
     } finally {
       this.preparedPredictionPlans.delete(id);
+      // The plan's order may have filled by now: its fees are paid right away.
+      if (signed) this.payFeesAfterTrade(accountId);
     }
   }
 
@@ -2273,7 +2307,140 @@ export class WalletService {
       }
     }
     // An older node leaves the field out, and Kairos reads an absent setting as blocking.
-    return { venues: venues.map((v) => ({ ...v, settlementBlocking: v.settlementBlocking !== false })) };
+    return {
+      venues: venues.map((v) => ({
+        ...v,
+        settlementBlocking: v.settlementBlocking !== false,
+        auto: this.feeAuto.get(this.feeAutoKey(cfg, accountId, v.venue)),
+      })),
+    };
+  }
+
+  // ---- paying fees right after a trade
+
+  /** Accounts whose fees are being looked for now; `again` asks for another look once this one ends. */
+  private readonly feeWatches = new Map<string, { again: boolean }>();
+  /** Where each venue's own payment stands, until Kairos has it or the next look. */
+  private readonly feeAuto = new Map<string, FeeAuto>();
+
+  private feeAutoKey(cfg: KairosConfig, accountId: string, venue: FeeVenue) {
+    return `${cfg.executionUrl}|${accountId}|${venue}`;
+  }
+
+  /**
+   * An order was just signed: pays the fees its fills book, as a separate payment nobody has to click.
+   * It runs beside the trade and never fails it. Within the limits of {@link autoPayBlocker}; whatever
+   * it can't pay stays owed, with the reason on the Fees screen.
+   */
+  private payFeesAfterTrade(accountId: string): void {
+    if (!this.feeAutoTiming) return;
+    const watching = this.feeWatches.get(accountId);
+    if (watching) {
+      watching.again = true;
+      return;
+    }
+    const watch = { again: false };
+    this.feeWatches.set(accountId, watch);
+    void (async () => {
+      try {
+        do {
+          watch.again = false;
+          await this.watchFees(accountId, this.feeAutoTiming!);
+        } while (watch.again && this.isUnlocked());
+      } catch {
+        // Best effort: what's owed stays on the Fees screen.
+      } finally {
+        this.feeWatches.delete(accountId);
+      }
+    })();
+  }
+
+  /** Resolves once no trade's fees are being looked for or paid (tests wait on this). */
+  async feesSettled(): Promise<void> {
+    while (this.feeWatches.size) await sleep(5);
+  }
+
+  /** Reads what's owed a few times after a trade, and pays each venue as soon as its fees show. */
+  private async watchFees(accountId: string, timing: FeeAutoTiming) {
+    const cfg = await this.kairosConfig();
+    const payments = new Map<FeeVenue, number>();
+    const stopped = new Set<FeeVenue>();
+    for (const wait of timing.watchMs) {
+      await sleep(wait);
+      if (!this.isUnlocked() || (await this.kairosConfig()).executionUrl !== cfg.executionUrl) return;
+      const summary = await this.predictionFees(accountId).catch(() => undefined);
+      for (const row of summary?.venues ?? []) {
+        const open = !!row.settlement && !FINAL_SETTLEMENT.has(row.settlement.status);
+        if (stopped.has(row.venue) || (BigInt(row.owedRaw) <= 0n && !open)) continue;
+        // A payment already on its way is only followed: it isn't one of this look's.
+        const made = payments.get(row.venue) ?? 0;
+        if (made >= FEE_AUTO_PAYMENTS && row.settlement?.status !== 'submitted') continue;
+        const outcome = await this.payFeesNow(cfg, accountId, row.venue, timing);
+        if (outcome === 'paid') payments.set(row.venue, made + 1);
+        else if (outcome === 'stopped') stopped.add(row.venue);
+      }
+    }
+  }
+
+  /**
+   * One venue's payment, start to finish, with nobody watching: open, check, pay, then read it until
+   * it is final. `stopped`: it needs the user, or ended without confirming.
+   */
+  private async payFeesNow(
+    cfg: KairosConfig,
+    accountId: string,
+    venue: FeeVenue,
+    timing: FeeAutoTiming,
+  ): Promise<'paid' | 'followed' | 'nothing' | 'stopped'> {
+    const key = this.feeAutoKey(cfg, accountId, venue);
+    const stop = (message: string) => {
+      // A wallet locked meanwhile owes the user no explanation: it simply didn't pay.
+      if (this.isUnlocked()) this.feeAuto.set(key, { phase: 'waiting', message });
+      else this.feeAuto.delete(key);
+      return 'stopped' as const;
+    };
+    try {
+      this.feeAuto.set(key, { phase: 'paying' });
+      const opened = await this.predictionFeeOpen(accountId, venue);
+      if (opened.kind === 'nothing') {
+        this.feeAuto.delete(key);
+        return 'nothing';
+      }
+      let settlement: FeeSettlement;
+      if (opened.kind === 'review') {
+        const blocker = autoPayBlocker(opened.review, venue);
+        if (blocker) return stop(blocker);
+        const { settlement: reviewed, gasMaxWei } = opened.review;
+        settlement = await this.predictionFeePay(accountId, {
+          id: reviewed.id,
+          venue,
+          amountRaw: reviewed.amountRaw,
+          treasury: reviewed.treasury,
+          gasMaxWei,
+        });
+      } else {
+        settlement = opened.settlement;
+      }
+      // Kairos has it now: the summary's open settlement says where it stands.
+      this.feeAuto.delete(key);
+      const until = Date.now() + timing.followMs;
+      let failures = 0;
+      while (settlement.status === 'submitted' && Date.now() < until && failures < 5 && this.isUnlocked()) {
+        await sleep(timing.pollMs);
+        try {
+          settlement = await this.predictionFeeSettlement(accountId, settlement.id);
+          failures = 0;
+        } catch {
+          failures += 1;
+        }
+      }
+      if (settlement.status === 'confirmed') return opened.kind === 'review' ? 'paid' : 'followed';
+      // Still on its way after all that: it confirms on its own, and reads later credit it.
+      if (settlement.status === 'submitted') return 'stopped';
+      return stop(settlement.failure || `The fee payment ${settlement.status === 'expired' ? 'expired' : 'did not go through'}.`);
+    } catch (e) {
+      return stop((e as Error).message);
+    }
   }
 
   private readonly feePayments = new Mutex();
@@ -3045,7 +3212,8 @@ export class WalletService {
     const signText = (message: string) => evm.signMessage(pk, message.startsWith('0x') ? { raw: message as Hex } : message);
     const comboRequests = new Set<string>();
     let signedReconnect = false;
-    const result = await kairos.runAction<R>(cfg, wallet, action, {
+    let tradeSigned = false;
+    const running = kairos.runAction<R>(cfg, wallet, action, {
       fetchFn: this.fetchFn,
       onStep: route?.onStep,
       initialStep: route?.initialStep ?? options.initialStep,
@@ -3148,8 +3316,15 @@ export class WalletService {
           message: td.message,
         } as never);
         if (stepAction.type === 'order' && ROUTED_ORDER_SIGNATURES.has(td.primaryType)) onOrderSigned?.();
+        if ((stepAction.type === 'order' && ROUTED_ORDER_SIGNATURES.has(td.primaryType)) || stepAction.type === 'combo') {
+          tradeSigned = true;
+        }
         return { signature };
       },
+    });
+    // Whatever the outcome reads as, a signed order may have filled: its fees are paid right away.
+    const result = await running.finally(() => {
+      if (tradeSigned) this.payFeesAfterTrade(accountId);
     });
     if (reconnectPolymarket && !signedReconnect) throw new Error('Polymarket did not request a fresh ownership proof');
     return result;

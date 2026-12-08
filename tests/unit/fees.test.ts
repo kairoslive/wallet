@@ -6,7 +6,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { FeeSettlementRequiredError } from '@kairos.trade/sdk';
 import { HttpError } from '../../src/core/http';
 import { MemoryStore } from '../../src/core/storage';
-import { WalletService } from '../../src/core/wallet/service';
+import { WalletService, type FeeAutoTiming } from '../../src/core/wallet/service';
 import {
   addFees,
   checkFeeCeiling,
@@ -23,7 +23,16 @@ import {
   type FeeSettlement,
   type VenueFees,
 } from '../../src/core/predictions/fees';
-import { IDLE, busy, canRetry, settleProgress, settleStep, type SettleState } from '../../src/core/predictions/feeFlow';
+import {
+  IDLE,
+  autoPayBlocker,
+  busy,
+  canRetry,
+  settleProgress,
+  settleStep,
+  type FeeReview,
+  type SettleState,
+} from '../../src/core/predictions/feeFlow';
 import { classifyLegError, PredictionOrderError } from '../../src/core/predictions/execution';
 import { verifyComboResult, type ComboResult } from '../../src/core/predictions/combos';
 
@@ -573,7 +582,7 @@ interface Call {
 }
 
 /** A wallet whose Kairos calls (after sign-in) go to `kairos`; `undefined` answers 404. */
-async function wallet(kairos: (call: Call) => unknown) {
+async function wallet(kairos: (call: Call) => unknown, autoSettleFees?: FeeAutoTiming) {
   const calls: Call[] = [];
   const fetchFn = (async (url: string, init?: RequestInit) => {
     const u = new URL(url);
@@ -615,7 +624,13 @@ async function wallet(kairos: (call: Call) => unknown) {
     if (r === undefined) return json({ error: 'not found' }, 404);
     return json(r, r.__status ?? 200);
   }) as unknown as typeof fetch;
-  const service = new WalletService({ store: new MemoryStore(), session: new MemoryStore(), pbkdf2Iterations: 1000, fetchFn });
+  const service = new WalletService({
+    store: new MemoryStore(),
+    session: new MemoryStore(),
+    pbkdf2Iterations: 1000,
+    fetchFn,
+    autoSettleFees,
+  });
   await service.createWallet({
     password: 'password123',
     mnemonic: 'test test test test test test test test test test test junk',
@@ -908,7 +923,11 @@ const OWED = {
   thresholdRaw: '10000000',
 };
 
-async function orders(answer: (call: Call, n: { actions: number; signatures: number }) => unknown, extra?: (c: Call) => unknown) {
+async function orders(
+  answer: (call: Call, n: { actions: number; signatures: number }) => unknown,
+  extra?: (c: Call) => unknown,
+  autoSettleFees?: FeeAutoTiming,
+) {
   const n = { actions: 0, signatures: 0 };
   const service = await wallet((c) => {
     if (c.path.startsWith('/v1/markets/polymarket/42')) return MARKET;
@@ -919,7 +938,7 @@ async function orders(answer: (call: Call, n: { actions: number; signatures: num
     if (c.path === '/v3/actions') n.actions++;
     if (c.body?.signature) n.signatures++;
     if (c.path.startsWith('/v3/actions')) return answer(c, n);
-  });
+  }, autoSettleFees);
   return Object.assign(service, { n });
 }
 
@@ -1115,5 +1134,244 @@ describe('WalletService orders quoted before signing', () => {
         true,
       ),
     ).rejects.toMatchObject({ code: 'FEE_SETTLEMENT_REQUIRED', fee: { owedRaw: '10420000' } });
+  });
+});
+
+// ------------------------------------------------------------------ fees paid right after a trade
+
+/** Fast enough for a test: three looks for fees, then a payment followed for up to two seconds. */
+const SOON: FeeAutoTiming = { watchMs: [5, 5, 5], pollMs: 5, followMs: 2_000 };
+
+/**
+ * A stand-in Kairos that fills every signed order, books `fee` for it, and settles Polymarket fees:
+ * a payment confirms on the second read after its signature, and what it paid is no longer owed.
+ */
+async function trading(
+  o: {
+    fee?: bigint;
+    timing?: FeeAutoTiming | null;
+    /** The settlement Kairos opens for what's owed. */
+    settlement?: (owed: bigint, n: number) => FeeSettlement;
+    /** Kairos never takes a payment off what's owed. */
+    keepsOwing?: boolean;
+  } = {},
+) {
+  const k = { owed: 0n, opened: 0, reads: 0, settlement: undefined as FeeSettlement | undefined };
+  const fee = o.fee ?? 12_500_000n;
+  const open = () => (k.settlement && k.settlement.status !== 'confirmed' ? k.settlement : null);
+  const service = await orders(
+    (c) => {
+      if (!c.body?.signature) {
+        // A sell gives the shares and takes the dollars.
+        const sell = (c.body?.action as { side?: string } | undefined)?.side === 'sell';
+        const doc = sell
+          ? { ...ORDER_DOC, message: { ...ORDER_DOC.message, side: 1, makerAmount: '10000000', takerAmount: '5000000' } }
+          : ORDER_DOC;
+        return step({ id: 'o', status: 'needs_signature', request: sign(doc), estimatedFee: FEE });
+      }
+      k.owed += fee;
+      return step({ id: 'o', status: 'done', request: null, result: placed });
+    },
+    (c) => {
+      if (c.path.startsWith('/v3/fees?')) {
+        return {
+          venues: [
+            {
+              venue: 'polymarket',
+              holdingWallet: TRADING,
+              assetKey: `evm:137:${PUSD}`,
+              decimals: 6,
+              owedRaw: k.owed.toString(),
+              thresholdRaw: '10000000',
+              settlement: open(),
+            },
+          ],
+        };
+      }
+      if (c.method === 'POST' && c.path === '/v3/fees/settlements') {
+        if (open()) return open();
+        if (k.owed <= 0n) return { __status: 409, error: 'this wallet has no unpaid fees' };
+        k.opened += 1;
+        k.reads = 0;
+        k.settlement = (o.settlement ?? (() => polySettlement()))(k.owed, k.opened);
+        return k.settlement;
+      }
+      const s = k.settlement;
+      if (s && c.method === 'POST' && c.path === `/v3/fees/settlements/${s.id}/answer`) {
+        k.settlement = { ...s, status: 'submitted', walletRequest: null };
+        return k.settlement;
+      }
+      if (s && c.method === 'GET' && c.path.startsWith(`/v3/fees/settlements/${s.id}?`)) {
+        if (s.status === 'submitted' && ++k.reads >= 2) {
+          k.settlement = { ...s, status: 'confirmed', transactionHash: `0x${'ab'.repeat(32)}` };
+          if (!o.keepsOwing) k.owed -= BigInt(s.amountRaw);
+        }
+        return k.settlement;
+      }
+      return undefined;
+    },
+    o.timing === null ? undefined : (o.timing ?? SOON),
+  );
+  const answers = () => service.calls.filter((c) => c.path.endsWith('/answer') && c.path.startsWith('/v3/fees/'));
+  return Object.assign(service, { k, answers });
+}
+
+const reviewOf = (o: Partial<FeeReview> = {}): FeeReview => ({
+  settlement: polySettlement(),
+  kind: 'signature',
+  resuming: false,
+  balanceRaw: '50000000',
+  ...o,
+});
+
+describe('WalletService pays fees right after a trade', () => {
+  it('pays what the fill booked with one signature, and follows it until it confirms', async () => {
+    const service = await trading();
+    await expect(service.predictionOrder(service.accountId, BUY)).resolves.toEqual(placed);
+    // Nobody asks for it: the trade returned, and the fee payment runs beside it.
+    await service.feesSettled();
+    expect(service.answers()).toHaveLength(1);
+    expect(Object.keys(service.answers()[0].body!)).toEqual(['wallet', 'signature']);
+    expect(await recoverBatch(batchDoc(), service.answers()[0].body!.signature as Hex)).toBe(USER);
+    expect(service.k).toMatchObject({ owed: 0n, opened: 1, settlement: { status: 'confirmed' } });
+    await expect(service.predictionFees(service.accountId)).resolves.toMatchObject({
+      venues: [{ owedRaw: '0', auto: undefined }],
+    });
+  });
+
+  it('pays after a sell too, and after an order confirmed from its review', async () => {
+    const service = await trading();
+    const quote = await service.predictionQuoteOrder(service.accountId, { ...BUY, side: 'sell' });
+    expect(service.k.opened).toBe(0);
+    await service.predictionConfirmOrder(service.accountId, quote.id, quote.estimatedFee);
+    await service.feesSettled();
+    expect(service.answers()).toHaveLength(1);
+    expect(service.k.owed).toBe(0n);
+  });
+
+  it('opens nothing when the trade booked no fee', async () => {
+    const service = await trading({ fee: 0n });
+    await service.predictionOrder(service.accountId, BUY);
+    await service.feesSettled();
+    expect(service.calls.filter((c) => c.path.startsWith('/v3/fees?'))).toHaveLength(SOON.watchMs.length);
+    expect(service.calls.some((c) => c.path.startsWith('/v3/fees/settlements'))).toBe(false);
+  });
+
+  it('does nothing unless it is turned on', async () => {
+    const service = await trading({ timing: null });
+    await service.predictionOrder(service.accountId, BUY);
+    await service.feesSettled();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(service.calls.some((c) => c.path.startsWith('/v3/fees'))).toBe(false);
+  });
+
+  it('pays nothing for a buy refused before it was signed', async () => {
+    const service = await orders(
+      () => OWED,
+      () => undefined,
+      SOON,
+    );
+    await expect(service.predictionOrder(service.accountId, BUY)).rejects.toMatchObject({ code: 'FEE_SETTLEMENT_REQUIRED' });
+    await service.feesSettled();
+    expect(service.calls.some((c) => c.path.startsWith('/v3/fees/settlements'))).toBe(false);
+  });
+
+  it('leaves a payment over $100 for the user, and says so on the fees it reports', async () => {
+    const big = 150_000_000n;
+    const service = await trading({
+      fee: big,
+      settlement: () => polySettlement({ amountRaw: big.toString() }, batchDoc({ calls: payCall(transferData(TREASURY, big)) })),
+    });
+    await service.predictionOrder(service.accountId, BUY);
+    await service.feesSettled();
+    expect(service.answers()).toHaveLength(0);
+    // One look, one try: it doesn't open the payment again on every read.
+    expect(service.k.opened).toBe(1);
+    expect(service.calls.filter((c) => c.method === 'POST' && c.path === '/v3/fees/settlements')).toHaveLength(1);
+    const { venues } = await service.predictionFees(service.accountId);
+    expect(venues[0].auto).toEqual({ phase: 'waiting', message: 'Fee payments over $100 wait for you. Check it, then pay.' });
+  });
+
+  it('leaves a payment the trading wallet can’t cover, and pays it after the next trade once it can', async () => {
+    tokenBalance = 1_000_000n;
+    const service = await trading({ settlement: (_owed, n) => polySettlement({ id: n === 1 ? ID : ID2 }) });
+    try {
+      await service.predictionOrder(service.accountId, BUY);
+      await service.feesSettled();
+      expect(service.answers()).toHaveLength(0);
+      expect((await service.predictionFees(service.accountId)).venues[0].auto).toMatchObject({
+        phase: 'waiting',
+        message: expect.stringContaining('Your trading wallet holds $1.00 pUSD on Polygon'),
+      });
+    } finally {
+      tokenBalance = 10n ** 30n;
+    }
+    // Funded again: the next trade's look pays the settlement still open, then the second fill's fee.
+    await service.predictionOrder(service.accountId, BUY);
+    await service.feesSettled();
+    expect(service.answers().map((c) => c.path.split('/')[4])).toEqual([ID, ID2]);
+    expect(service.k.owed).toBe(0n);
+    expect((await service.predictionFees(service.accountId)).venues[0].auto).toBeUndefined();
+  });
+
+  it('never pays a treasury other than the last one on its own', async () => {
+    const moved = '0x4444444444444444444444444444444444444444';
+    const service = await trading({
+      settlement: (_owed, n) =>
+        n === 1
+          ? polySettlement()
+          : polySettlement({ id: ID2, treasury: moved }, batchDoc({ calls: payCall(transferData(moved, 12_500_000n)) })),
+    });
+    await service.predictionOrder(service.accountId, BUY);
+    await service.feesSettled();
+    expect(service.answers()).toHaveLength(1);
+    await service.predictionOrder(service.accountId, BUY);
+    await service.feesSettled();
+    expect(service.answers()).toHaveLength(1);
+    expect((await service.predictionFees(service.accountId)).venues[0].auto?.message).toContain('different fee address');
+  });
+
+  it('pays at most twice per trade, even if Kairos keeps saying the same fees are owed', async () => {
+    let n = 0;
+    const ids = [ID, ID2, '11111111-2222-4333-8444-555555555555', '66666666-7777-4888-8999-aaaaaaaaaaaa'];
+    const service = await trading({
+      keepsOwing: true,
+      timing: { watchMs: [5, 5, 5, 5, 5], pollMs: 5, followMs: 2_000 },
+      settlement: () => polySettlement({ id: ids[n++] }),
+    });
+    await service.predictionOrder(service.accountId, BUY);
+    await service.feesSettled();
+    expect(service.answers()).toHaveLength(2);
+  });
+
+  it('stops when the wallet locks, and signs nothing after', async () => {
+    const service = await trading({ timing: { watchMs: [60, 5], pollMs: 5, followMs: 2_000 } });
+    await service.predictionOrder(service.accountId, BUY);
+    await service.lock();
+    await service.feesSettled();
+    expect(service.calls.some((c) => c.path.startsWith('/v3/fees'))).toBe(false);
+  });
+});
+
+describe('a payment nobody is looking at', () => {
+  it('goes through when it is small, covered, and to the treasury last paid', () => {
+    expect(autoPayBlocker(reviewOf(), 'polymarket')).toBeUndefined();
+    // Already signed: sending the same bytes again needs nothing.
+    expect(autoPayBlocker(reviewOf({ kind: 'transaction', resuming: true, balanceRaw: '0' }), 'polymarket')).toBeUndefined();
+  });
+
+  it.each<[string, Partial<FeeReview>, string]>([
+    ['too little collateral', { balanceRaw: '1000000' }, 'Add $11.50 more'],
+    ['another treasury', { treasuryChanged: true }, 'different fee address'],
+    ['over $100', { settlement: polySettlement({ amountRaw: '100000001' }), balanceRaw: '900000000' }, 'over $100'],
+    ['no gas estimate', { kind: 'transaction' }, "couldn't be estimated"],
+    ['too little gas', { kind: 'transaction', gasMaxWei: '10', gasBalanceWei: '9' }, 'to pay the network fee'],
+  ])('waits for the user: %s', (_name, review, reason) => {
+    expect(autoPayBlocker(reviewOf(review), 'polymarket')).toContain(reason);
+  });
+
+  it('pays exactly $100', () => {
+    const review = reviewOf({ settlement: polySettlement({ amountRaw: '100000000' }), balanceRaw: '900000000' });
+    expect(autoPayBlocker(review, 'polymarket')).toBeUndefined();
   });
 });

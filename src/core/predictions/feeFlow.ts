@@ -1,4 +1,5 @@
-import type { FeeSettlement } from './fees';
+import { formatAmount } from '../format';
+import { FEE_RAILS, feeUsd, type FeeSettlement, type FeeVenue } from './fees';
 
 /**
  * Paying a fee settlement, as the screen walks through it: open a settlement, show it for approval,
@@ -20,6 +21,42 @@ export interface FeeReview {
   balanceRaw?: string;
   /** It pays another treasury than this environment's last fee payment did. */
   treasuryChanged?: boolean;
+}
+
+/** Paying on its own is capped per payment: a larger fee bill waits for an explicit Pay. */
+export const AUTO_PAY_MAX_USD = 100;
+
+/** What stops a payment from going through, in words; nothing when it can go. */
+export function reviewProblem(review: FeeReview, venue: FeeVenue): string | undefined {
+  // Already signed, maybe already on chain: resending it needs no balance now.
+  if (review.resuming) return undefined;
+  const rail = FEE_RAILS[venue];
+  const s = review.settlement;
+  if (review.balanceRaw !== undefined && BigInt(review.balanceRaw) < BigInt(s.amountRaw)) {
+    const missing = BigInt(s.amountRaw) - BigInt(review.balanceRaw);
+    return `${review.kind === 'signature' ? 'Your trading wallet' : 'This wallet'} holds ${feeUsd(review.balanceRaw, rail.decimals)} ${rail.currency} on ${rail.network}. Add ${feeUsd(missing, rail.decimals)} more, or sell shares, then try again.`;
+  }
+  if (review.kind === 'transaction') {
+    if (!review.gasMaxWei) return `The ${rail.gasSymbol} network fee couldn't be estimated. Try again in a moment.`;
+    if (review.gasBalanceWei !== undefined && BigInt(review.gasBalanceWei) < BigInt(review.gasMaxWei)) {
+      return `Add a little ${rail.gasSymbol} on ${rail.network} to pay the network fee (up to ${formatAmount(review.gasMaxWei, 18, 6)} ${rail.gasSymbol}), then try again.`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Why a payment nobody is looking at (the one sent right after a trade) waits for the user instead:
+ * it can't go through, it pays another treasury than the last payment did, or it is over $100.
+ */
+export function autoPayBlocker(review: FeeReview, venue: FeeVenue): string | undefined {
+  const problem = reviewProblem(review, venue);
+  if (problem) return problem;
+  if (review.treasuryChanged) return 'Kairos names a different fee address than your last payment. Check it, then pay.';
+  if (BigInt(review.settlement.amountRaw) > BigInt(AUTO_PAY_MAX_USD) * 10n ** BigInt(FEE_RAILS[venue].decimals)) {
+    return `Fee payments over $${AUTO_PAY_MAX_USD} wait for you. Check it, then pay.`;
+  }
+  return undefined;
 }
 
 export type FeeOpenResult =

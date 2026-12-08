@@ -98,6 +98,17 @@ export interface VenueFees {
   /** False: buys continue past the threshold and stop only at {@link MAX_FEE_DEBT_USD}. */
   settlementBlocking: boolean;
   settlement: FeeSettlement | null;
+  /** The wallet's own payment after a trade, while it is being sent or when it had to stop. */
+  auto?: FeeAuto;
+}
+
+/**
+ * Where the payment the wallet makes by itself after a trade stands, until Kairos has it (then the
+ * open `settlement` says). `waiting`: it couldn't go through on its own, and `message` says why.
+ */
+export interface FeeAuto {
+  phase: 'paying' | 'waiting';
+  message?: string;
 }
 
 export interface FeeSummary {

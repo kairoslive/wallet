@@ -12,12 +12,14 @@ import {
   type VenueFees,
 } from '../../core/predictions/fees';
 import {
+  AUTO_PAY_MAX_USD,
   IDLE,
   SETTLE_STEPS,
   busy,
   canRetry,
   currentSettlement,
   polling,
+  reviewProblem,
   settleProgress,
   settleStep,
   type FeeReview,
@@ -54,8 +56,7 @@ export function PredictionFees({ accountId }: { accountId: string }) {
 
 // ------------------------------------------------------------------ paying a settlement
 
-/** Paying on its own is capped per payment: a larger fee bill waits for an explicit Pay. */
-export const AUTO_PAY_MAX_USD = 100;
+export { AUTO_PAY_MAX_USD };
 /** After paying (or trying to) on its own, the next refusal for the same venue waits for the user. */
 const AUTO_SETTLE_COOLDOWN_MS = 10 * 60_000;
 const autoSettledAt = new Map<string, number>();
@@ -314,25 +315,6 @@ function ReviewRows({
   );
 }
 
-/** What stops a payment from going through, in words; nothing when it can go. */
-function reviewProblem(review: FeeReview, venue: FeeVenue): string | undefined {
-  // Already signed, maybe already on chain: resending it needs no balance now.
-  if (review.resuming) return undefined;
-  const rail = FEE_RAILS[venue];
-  const s = review.settlement;
-  if (review.balanceRaw !== undefined && BigInt(review.balanceRaw) < BigInt(s.amountRaw)) {
-    const missing = BigInt(s.amountRaw) - BigInt(review.balanceRaw);
-    return `${review.kind === 'signature' ? 'Your trading wallet' : 'This wallet'} holds ${feeUsd(review.balanceRaw, rail.decimals)} ${rail.currency} on ${rail.network}. Add ${feeUsd(missing, rail.decimals)} more, or sell shares, then try again.`;
-  }
-  if (review.kind === 'transaction' && !review.resuming) {
-    if (!review.gasMaxWei) return `The ${rail.gasSymbol} network fee couldn't be estimated. Try again in a moment.`;
-    if (review.gasBalanceWei !== undefined && BigInt(review.gasBalanceWei) < BigInt(review.gasMaxWei)) {
-      return `Add a little ${rail.gasSymbol} on ${rail.network} to pay the network fee (up to ${formatAmount(review.gasMaxWei, 18, 6)} ${rail.gasSymbol}), then try again.`;
-    }
-  }
-  return undefined;
-}
-
 /**
  * One venue's payment, start to finish. `autoOpen` starts it at once; `autoPayUpToRaw` lets it pay
  * without a click (see {@link useSettlement}). `compact` is the one-line form a buy shows while the
@@ -577,7 +559,7 @@ export function EstimatedFeeRows({ fee, setupFirst, venue }: { fee?: EstimatedFe
         </span>
       </div>
       <div className="small muted">
-        Charged on fills and paid later in one settlement
+        Charged on fills and paid right after, as a separate payment
         {fee.maxFeeBps !== undefined ? `; never more than ${(fee.maxFeeBps / 100).toFixed(2)}% of what fills` : ''}.
       </div>
     </div>
@@ -591,6 +573,12 @@ export function FeeVenueCard({ accountId, row }: { accountId: string; row: Venue
   const standing = feeStanding(row);
   const open = row.settlement && row.settlement.status !== 'confirmed' ? row.settlement : undefined;
   const [paying, setPaying] = useState<boolean>(!!open && open.status === 'submitted');
+  // The wallet is paying this by itself (after a trade): the card follows it once Kairos has it.
+  const autoPaying = row.auto?.phase === 'paying' && !paying;
+  const submitted = open?.status === 'submitted';
+  useEffect(() => {
+    if (submitted) setPaying(true);
+  }, [submitted]);
   const pct = Math.round(standing.ratio * 100);
   const limitUsd = feeUsd(standing.limit, row.decimals);
   return (
@@ -637,7 +625,18 @@ export function FeeVenueCard({ accountId, row }: { accountId: string; row: Venue
             {open.failure ? ` (${open.failure})` : ''}
           </div>
         )}
-        {paying ? (
+        {autoPaying && (
+          <div className="row small settle-status" role="status" data-testid="fee-auto-paying">
+            <Spinner size={14} />
+            <span>Paying this now, on its own…</span>
+          </div>
+        )}
+        {row.auto?.phase === 'waiting' && !paying && standing.owed > 0n && (
+          <div className="notice" data-testid="fee-auto-waiting">
+            The wallet couldn’t pay this on its own after your trade. {sentence(row.auto.message ?? '')}
+          </div>
+        )}
+        {autoPaying ? null : paying ? (
           <SettlePanel
             accountId={accountId}
             venue={row.venue}

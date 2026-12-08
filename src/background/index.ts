@@ -19,6 +19,8 @@ import {
 const service = new WalletService({
   store: new ChromeStore(chrome.storage.local),
   session: new ChromeStore(chrome.storage.session),
+  // Trading fees are paid right after each trade, from here, so closing the popup doesn't stop it.
+  autoSettleFees: true,
 });
 
 const approver = new ChromeApprover((count) => {

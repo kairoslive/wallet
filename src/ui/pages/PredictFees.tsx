@@ -13,8 +13,8 @@ export function PredictFees() {
       <TopBar title="Trading fees" />
       <div className="screen-body stack" style={{ gap: 12 }} data-testid="fees-screen">
         <div className="small muted">
-          Kairos and partner fees on your fills add up here, per network. Pay each balance in one settlement, any time. Fees are
-          never taken from your orders.
+          Kairos and partner fees on your fills add up here, per network. The wallet pays them on its own right after each trade,
+          as a separate payment; anything still owed can be settled here. Fees are never taken from your orders.
         </div>
         {!accountId && <div className="notice">Switch to an account with an EVM address to see trading fees.</div>}
         {fees.loading && accountId && (
