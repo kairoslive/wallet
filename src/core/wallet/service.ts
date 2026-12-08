@@ -3991,8 +3991,9 @@ export class WalletService {
     return perps.getPerpVenues(await this.kairosConfig(), this.fetchFn);
   }
 
-  async perpInstruments(venue?: PerpVenue | PerpMarketDataVenue): Promise<PerpInstrument[]> {
-    return perps.getPerpInstruments(await this.kairosConfig(), { venue, status: 'active' }, this.fetchFn);
+  /** No venue (or null, as a left-out argument arrives from the popup) lists every venue. */
+  async perpInstruments(venue?: PerpVenue | PerpMarketDataVenue | null): Promise<PerpInstrument[]> {
+    return perps.getPerpInstruments(await this.kairosConfig(), { venue: venue ?? undefined, status: 'active' }, this.fetchFn);
   }
 
   async perpSnapshot(venue: PerpVenue | PerpMarketDataVenue, instrument: string, depth = 15): Promise<PerpSnapshot> {

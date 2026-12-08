@@ -21,10 +21,11 @@ import { isVenue, marketKey, parseMarketKey, type Venue } from './venues';
 
 export type ActionInput = Action;
 
-const qs = (params: Record<string, string | number | undefined>) =>
+// `null` is dropped too: an argument left out in the popup reaches the background as null.
+const qs = (params: Record<string, string | number | null | undefined>) =>
   new URLSearchParams(
     Object.entries(params)
-      .filter((e): e is [string, string | number] => e[1] !== undefined)
+      .filter((e): e is [string, string | number] => e[1] !== undefined && e[1] !== null)
       .map(([k, v]) => [k, String(v)]),
   ).toString();
 

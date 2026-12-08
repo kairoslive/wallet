@@ -17,10 +17,11 @@ import {
   type PerpVenueInfo,
 } from './types';
 
-const qs = (params: Record<string, string | number | boolean | undefined>) =>
+// `null` is dropped too: an argument left out in the popup reaches the background as null.
+const qs = (params: Record<string, string | number | boolean | null | undefined>) =>
   new URLSearchParams(
     Object.entries(params)
-      .filter((e): e is [string, string | number | boolean] => e[1] !== undefined)
+      .filter((e): e is [string, string | number | boolean] => e[1] !== undefined && e[1] !== null)
       .map(([k, v]) => [k, String(v)]),
   ).toString();
 
@@ -97,10 +98,11 @@ interface RawPerpInstrument {
 
 export async function getPerpInstruments(
   cfg: KairosConfig,
-  opts: { venue?: PerpVenue | PerpMarketDataVenue; status?: string; limit?: number } = {},
+  opts: { venue?: PerpVenue | PerpMarketDataVenue | null; status?: string; limit?: number } = {},
   fetchFn?: Fetch,
 ): Promise<PerpInstrument[]> {
-  const mdVenue = opts.venue === 'hyperliquid_perps' ? 'hyperliquid' : opts.venue;
+  // No venue means every venue: the parameter is left out, never sent empty.
+  const mdVenue = opts.venue === 'hyperliquid_perps' ? 'hyperliquid' : opts.venue || undefined;
   const query = qs({
     venue: mdVenue,
     limit: opts.limit,

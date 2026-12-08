@@ -13,12 +13,22 @@ async function send(msg: Message): Promise<unknown> {
   return res.result;
 }
 
+/**
+ * Arguments as they can cross to the background: a message turns `undefined` in an array into `null`,
+ * which a default parameter doesn't replace, so trailing left-out arguments are dropped instead.
+ */
+export function messageArgs(args: unknown[]): unknown[] {
+  let end = args.length;
+  while (end > 0 && args[end - 1] === undefined) end--;
+  return args.slice(0, end);
+}
+
 /** Typed proxy: `api.getState()` → background WalletService.getState(). */
 export const api = new Proxy({} as WalletApi, {
   get:
     (_t, method: string) =>
     (...args: unknown[]) =>
-      send({ kind: 'wallet', method: method as WalletMethod, args }),
+      send({ kind: 'wallet', method: method as WalletMethod, args: messageArgs(args) }),
 });
 
 export function bg<M extends keyof BackgroundApi>(

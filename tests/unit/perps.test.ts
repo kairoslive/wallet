@@ -14,6 +14,7 @@ import {
 import { UnsafeSigningRequestError, verifySigningRequest } from '../../src/core/predictions/verify';
 import type { KairosConfig } from '../../src/core/predictions/types';
 import type { Fetch } from '../../src/core/http';
+import { messageArgs } from '../../src/ui/lib/api';
 
 const cfg: KairosConfig = {
   executionUrl: 'https://staging-execution.kairos.trade',
@@ -72,6 +73,30 @@ describe('perps client', () => {
     expect(instruments).toHaveLength(1);
     expect(instruments[0].executionVenue).toBe('hyperliquid_perps');
     expect(instruments[0].maxLeverage).toBe(40);
+  });
+
+  it('lists every venue without a venue parameter, even when the popup’s left-out venue arrives as null', async () => {
+    const urls: string[] = [];
+    const fetchFn = jsonFetch([], (url) => urls.push(url));
+    await getPerpInstruments(cfg, {}, fetchFn);
+    // `api.perpInstruments(undefined)` crosses chrome.runtime.sendMessage as `[null]`.
+    await getPerpInstruments(cfg, { venue: null, status: 'active' }, fetchFn);
+    await getPerpInstruments(cfg, { venue: 'hyperliquid_perps' }, fetchFn);
+    await getPerpInstruments(cfg, { venue: 'polymarket_perps' }, fetchFn);
+    expect(urls).toEqual([
+      'https://staging-data.kairos.trade/perpetuals/instruments',
+      'https://staging-data.kairos.trade/perpetuals/instruments',
+      'https://staging-data.kairos.trade/perpetuals/instruments?venue=hyperliquid',
+      'https://staging-data.kairos.trade/perpetuals/instruments?venue=polymarket_perps',
+    ]);
+  });
+
+  it('drops arguments left out at the end before they cross to the background', () => {
+    expect(messageArgs([undefined])).toEqual([]);
+    expect(messageArgs(['a', undefined, undefined])).toEqual(['a']);
+    // One in the middle keeps its place.
+    expect(messageArgs([undefined, 'b'])).toEqual([undefined, 'b']);
+    expect(messageArgs(['a', null])).toEqual(['a', null]);
   });
 
   it('parses snapshot, candles, trades, and funding from market-data API', async () => {
