@@ -6,6 +6,7 @@ import { navigate } from '../lib/router';
 import { useWallet } from '../lib/store';
 import { Button, Empty, ErrorNote, Field, Sheet, Spinner, TopBar } from '../components/ui';
 import { Icon } from '../components/Icon';
+import { HyperliquidDepositSheet, HyperliquidWithdrawSheet } from './Predict';
 
 type VenueFilter = 'all' | PerpVenue;
 type Tab = 'markets' | 'positions' | 'orders';
@@ -37,6 +38,7 @@ export function Perps() {
   const [busyAction, setBusyAction] = useState<string>();
   const [transferSheet, setTransferSheet] = useState<'deposit' | 'withdraw'>();
   const [transferAmount, setTransferAmount] = useState('');
+  const [hlSheet, setHlSheet] = useState<'deposit' | 'withdraw'>();
 
   const loadInstruments = useCallback(async () => {
     setLoadingInstruments(true);
@@ -205,9 +207,7 @@ export function Perps() {
             key={v}
             className={`chip ${venueFilter === v ? 'active' : ''}`}
             style={
-              venueFilter === v
-                ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent-hi)' }
-                : undefined
+              venueFilter === v ? { background: 'var(--surface-3)', borderColor: 'var(--dim)', color: 'var(--ink)' } : undefined
             }
             onClick={() => setVenueFilter(v)}
           >
@@ -283,9 +283,9 @@ export function Perps() {
                             fontSize: 11,
                             fontWeight: 600,
                             padding: '2px 6px',
-                            borderRadius: 6,
+                            borderRadius: 'var(--radius-s)',
                             background: 'var(--accent-soft)',
-                            color: 'var(--accent-hi)',
+                            color: 'var(--ink-2)',
                           }}
                         >
                           {inst.maxLeverage}x
@@ -314,10 +314,33 @@ export function Perps() {
                 <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap' }}>{perpVenueLabel(activeVenue)}</span>
                 {activeVenue === 'polymarket_perps' && !needsSetup && (
                   <div style={{ display: 'flex', gap: 6 }}>
-                    <button className="chip" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setTransferSheet('deposit')}>
+                    <button
+                      className="chip"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => setTransferSheet('deposit')}
+                    >
                       Deposit
                     </button>
-                    <button className="chip" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setTransferSheet('withdraw')}>
+                    <button
+                      className="chip"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => setTransferSheet('withdraw')}
+                    >
+                      Withdraw
+                    </button>
+                  </div>
+                )}
+                {activeVenue === 'hyperliquid_perps' && (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button className="chip" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setHlSheet('deposit')}>
+                      Deposit
+                    </button>
+                    <button
+                      className="chip"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => setHlSheet('withdraw')}
+                      data-testid="perps-hl-withdraw"
+                    >
                       Withdraw
                     </button>
                   </div>
@@ -328,11 +351,7 @@ export function Perps() {
                   <div className="muted" style={{ fontSize: 12 }}>
                     Enable {perpVenueLabel(activeVenue)} to view positions and place perpetual orders.
                   </div>
-                  <Button
-                    block
-                    loading={busyAction === 'setup'}
-                    onClick={() => void handleSetup(activeVenue)}
-                  >
+                  <Button block loading={busyAction === 'setup'} onClick={() => void handleSetup(activeVenue)}>
                     Enable {perpVenueLabel(activeVenue)}
                   </Button>
                 </div>
@@ -374,9 +393,7 @@ export function Perps() {
               </div>
             ) : tab === 'positions' ? (
               !portfolio?.positions?.length ? (
-                <Empty title="No open positions">
-                  Open a perpetual position on {perpVenueLabel(activeVenue)} from Markets.
-                </Empty>
+                <Empty title="No open positions">Open a perpetual position on {perpVenueLabel(activeVenue)} from Markets.</Empty>
               ) : (
                 <div className="stack" style={{ gap: 8 }}>
                   {portfolio.positions.map((pos) => {
@@ -395,13 +412,13 @@ export function Perps() {
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontWeight: 700 }}>{pos.instrument}</span>
+                            <span style={{ fontWeight: 600 }}>{pos.instrument}</span>
                             <span
                               style={{
                                 fontSize: 11,
                                 fontWeight: 600,
                                 padding: '2px 6px',
-                                borderRadius: 6,
+                                borderRadius: 'var(--radius-s)',
                                 background: isLong ? 'var(--yes-soft)' : 'var(--no-soft)',
                                 color: isLong ? 'var(--yes-ink)' : 'var(--no-ink)',
                               }}
@@ -470,7 +487,7 @@ export function Perps() {
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ fontWeight: 700 }}>{o.instrument}</span>
+                          <span style={{ fontWeight: 600 }}>{o.instrument}</span>
                           <span
                             style={{
                               fontSize: 11,
@@ -521,6 +538,15 @@ export function Perps() {
                 ? 'Move pUSD from your Polymarket deposit wallet into your Polymarket Perps margin account (min 10 pUSD).'
                 : 'Move available pUSD from your Polymarket Perps margin account back to your Polymarket deposit wallet.'}
             </div>
+            {transferSheet === 'withdraw' && (
+              <div className="notice info">
+                This lands in your Polygon trading wallet. To get it into your main balance, then use{' '}
+                <button className="link-btn" onClick={() => navigate('/predict')}>
+                  Withdraw in Predictions
+                </button>{' '}
+                (Polygon).
+              </div>
+            )}
             <Field label="Amount (pUSD)" htmlFor="perp-transfer-amount">
               <input
                 id="perp-transfer-amount"
@@ -541,6 +567,17 @@ export function Perps() {
             </Button>
           </div>
         </Sheet>
+      )}
+
+      {account && hlSheet === 'withdraw' && (
+        <HyperliquidWithdrawSheet
+          accountId={account.id}
+          onClose={() => setHlSheet(undefined)}
+          onDone={() => void loadAccount()}
+        />
+      )}
+      {account && hlSheet === 'deposit' && (
+        <HyperliquidDepositSheet accountId={account.id} onClose={() => setHlSheet(undefined)} onDone={() => void loadAccount()} />
       )}
     </div>
   );

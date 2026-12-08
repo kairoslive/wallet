@@ -137,7 +137,8 @@ Hyperliquid requests (`verifyHyperliquidRequest`):
   - `ApproveBuilderFee`, up to 0.1%;
   - `UsdClassTransfer`, only for a buy, only perps to spot (`toPerp: false`), and at most the order's cost plus fees.
 
-  Withdrawals, sends and every other Hyperliquid action are refused.
+  Withdrawals, sends and every other Hyperliquid action are refused when Kairos asks for them. The wallet's own
+  **Withdraw** (below) never goes through Kairos.
 
 - **Order authorization (`PlaceOrder`):** domain `Kairos` v1, no contract, the exact field list. Wallet, market, outcome, side, price, size, time in force and post-only must all equal the order the user confirmed. It must expire within an hour.
 
@@ -186,7 +187,9 @@ The partner id is sent as `X-Kairos-Partner-Id` on every wallet API request, wit
 - **Nodes without sign-in:** a Kairos node that predates the `login` action (it answers `unknown variant`) can't serve orders or positions, and the Positions and Orders tabs say so. Trading is unaffected.
 - **Venues:** Polymarket (pUSD on Polygon) and Predict.fun (USDT on BNB Chain). Predict.fun trading needs a node serving the multi-venue wallet API; until it's deployed, Predict.fun is browse-only. Hyperliquid (USDC on HyperCore) trades on a node with its server agent enabled; a node without it doesn't list the venue.
 - **Predict.fun and Hyperliquid history:** closed positions with realized P&L come from Polymarket trader stats only.
-- **Hyperliquid deposits** come from USDC on Arbitrum only. Withdrawing from Hyperliquid happens on Hyperliquid; the wallet never signs a withdrawal.
+- **Hyperliquid deposits** come from USDC on Arbitrum only.
+- **Hyperliquid withdrawals** (Predictions → Hyperliquid, or Perps → Hyperliquid → **Withdraw**) send USDC back to this wallet's own address on Arbitrum. The wallet builds and signs them itself, only from the user's click, with the destination fixed to its own address: a `usdClassTransfer` (spot → perps) for any part held on spot, then a `withdraw3`, both posted straight to Hyperliquid. Hyperliquid takes a 1 USDC fee and pays out in a few minutes; USDC held by open orders or margin isn't free until those close.
+- **Polymarket Perps withdrawals** return pUSD to the Polygon trading wallet; the Predictions **Withdraw** then moves it to the main wallet.
 - **Order responses:** order and position records are loosely typed in the API, so the lists read common field names defensively.
 - **Routing:** market buys only. Limit orders go to the opened market's venue, and sells to the venues holding the shares. If a node refuses `routedOrder` before signing, the wallet offers its reviewed local plan. Fees in the plan are estimates from published fee schedules; the venue charges its own.
 - **Prices across venues** compare collateral 1:1 (pUSD, USDT and USDC as dollars).

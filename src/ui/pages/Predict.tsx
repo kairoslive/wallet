@@ -23,7 +23,7 @@ import { mergeLinked, type LinkedEvent } from '../../core/predictions/search';
 import { Button, CopyButton, Empty, ErrorNote, Sheet, Spinner, TopBar } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { AddFundsSheet, type AddFundsPreset } from '../components/AddFundsSheet';
-import { ARBITRUM_USDC, HYPERLIQUID_MIN_DEPOSIT } from '../../core/predictions/hyperliquid';
+import { ARBITRUM_USDC, HYPERLIQUID_MIN_DEPOSIT, HYPERLIQUID_WITHDRAW_FEE } from '../../core/predictions/hyperliquid';
 
 type Tab = 'markets' | 'positions' | 'orders';
 
@@ -119,7 +119,7 @@ const VENUE_SETUP: Record<Venue, string> = {
 /** Taking money out of a venue whose funds aren't in a Kairos trading wallet. */
 const VENUE_WITHDRAW: Record<Exclude<Venue, 'polymarket'>, string> = {
   predictfun: 'The USDT is already in this wallet: send it like any other token.',
-  hyperliquid: 'Withdraw on Hyperliquid itself. Kairos never moves funds out of your Hyperliquid account.',
+  hyperliquid: 'Withdraw sends USDC back to this wallet on Arbitrum. The wallet signs it itself; Kairos never moves funds out.',
 };
 
 /**
@@ -195,7 +195,7 @@ export function VenueSheet({
   requireSetup?: boolean;
 }) {
   const { toast } = useWallet();
-  const [view, setView] = useState<'main' | 'add-pusd' | 'deposit'>('main');
+  const [view, setView] = useState<'main' | 'add-pusd' | 'deposit' | 'withdraw'>('main');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [setupNeeded, setSetupNeeded] = useState(requireSetup);
@@ -213,6 +213,9 @@ export function VenueSheet({
   if (view === 'deposit') {
     return <HyperliquidDepositSheet accountId={accountId} onClose={onClose} onDone={() => void onChange()} />;
   }
+  if (view === 'withdraw') {
+    return <HyperliquidWithdrawSheet accountId={accountId} onClose={onClose} onDone={() => void onChange()} />;
+  }
 
   const addFunds = () => {
     if (venue === 'polymarket') setView('add-pusd');
@@ -225,7 +228,7 @@ export function VenueSheet({
       <div className="stack" style={{ gap: 12 }} data-testid={`venue-sheet-${venue}`}>
         <div className="panel">
           <div className="small muted">Balance</div>
-          <div className="num" style={{ fontWeight: 800, fontSize: 24, letterSpacing: '-0.02em' }}>
+          <div className="num" style={{ fontWeight: 600, fontSize: 24, letterSpacing: '-0.02em' }}>
             {usd(balance)}
           </div>
           <div className="small muted">{VENUE_HOLDING[venue]}</div>
@@ -270,6 +273,17 @@ export function VenueSheet({
             )}
             {venue === 'polymarket' && balance > 0 && onWithdraw && (
               <Button style={{ flex: 1 }} variant="secondary" icon="send" onClick={onWithdraw} data-testid="withdraw-open">
+                Withdraw
+              </Button>
+            )}
+            {venue === 'hyperliquid' && balance + perpsUsdc(vs) > 0 && (
+              <Button
+                style={{ flex: 1 }}
+                variant="secondary"
+                icon="send"
+                onClick={() => setView('withdraw')}
+                data-testid="hl-withdraw-open"
+              >
                 Withdraw
               </Button>
             )}
@@ -441,7 +455,7 @@ function TradingCard({
     return (
       <div className="panel stack" style={{ gap: 10 }} data-testid="prediction-setup">
         <div>
-          <div style={{ fontWeight: 700 }}>Set up prediction trading</div>
+          <div style={{ fontWeight: 600 }}>Set up prediction trading</div>
           <div className="small ink2" style={{ marginTop: 4 }}>
             Creates a trading wallet owned by {shortAddress(status.wallet)} and approves the exchange contracts to use it. You'll
             sign twice in this wallet. No gas is needed.
@@ -693,6 +707,122 @@ export function HyperliquidDepositSheet({
   );
 }
 
+/**
+ * Takes USDC out of the account's Hyperliquid account (prediction spot and perps alike) back to this
+ * wallet as USDC on Arbitrum. Shared by Predictions and Perps.
+ */
+export function HyperliquidWithdrawSheet({
+  accountId,
+  onClose,
+  onDone,
+}: {
+  accountId: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [balances, setBalances] = useState<{ spotUsdc: number; perpsUsdc: number }>();
+  const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [sent, setSent] = useState<{ receive: string }>();
+  useEffect(() => {
+    api
+      .hyperliquidBalances(accountId)
+      .then(setBalances)
+      .catch((e: Error) => setError(e.message));
+  }, [accountId]);
+  const max = floorTo((balances?.spotUsdc ?? 0) + (balances?.perpsUsdc ?? 0), 0.01);
+  const amt = Number(amount);
+  const problem = !amount
+    ? undefined
+    : !(amt > 0)
+      ? 'Enter an amount'
+      : amt <= HYPERLIQUID_WITHDRAW_FEE
+        ? `Withdraw more than ${HYPERLIQUID_WITHDRAW_FEE} USDC: Hyperliquid takes a ${HYPERLIQUID_WITHDRAW_FEE} USDC fee.`
+        : amt > max
+          ? `You have ${usd(max)} free to withdraw`
+          : undefined;
+
+  if (sent) {
+    return (
+      <Sheet title="Withdrawal sent" onClose={onClose}>
+        <div className="stack" data-testid="hl-withdraw-sent">
+          <div className="result">
+            <div className="ink2">{usd(Number(sent.receive))} USDC is on its way to this wallet on Arbitrum.</div>
+            <div className="small muted">Hyperliquid usually pays out within 5 minutes. It shows up in your main balance.</div>
+          </div>
+          <Button onClick={onClose}>Done</Button>
+        </div>
+      </Sheet>
+    );
+  }
+
+  return (
+    <Sheet title="Withdraw from Hyperliquid" onClose={onClose}>
+      <div className="stack" style={{ gap: 12 }} data-testid="hl-withdraw-sheet">
+        <div>
+          <div className="row small" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+            <label htmlFor="hl-withdraw-amount" className="muted" style={{ fontWeight: 600 }}>
+              USDC to this wallet
+            </label>
+            <span className="muted num">{balances ? `Free ${usd(max)}` : <Spinner />}</span>
+          </div>
+          <div className="amount-input">
+            <span className="amount-prefix">$</span>
+            <input
+              id="hl-withdraw-amount"
+              className="num"
+              inputMode="decimal"
+              placeholder="0"
+              autoComplete="off"
+              autoFocus
+              value={amount}
+              onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
+            />
+          </div>
+          <div className="quick-amounts">
+            <button type="button" disabled={!(max > HYPERLIQUID_WITHDRAW_FEE)} onClick={() => setAmount(String(max))}>
+              Max
+            </button>
+          </div>
+        </div>
+        {balances && (
+          <div className="kv" style={{ padding: 0 }}>
+            <span>You receive on Arbitrum</span>
+            <span className="num">{amt > HYPERLIQUID_WITHDRAW_FEE && !problem ? usd(amt - HYPERLIQUID_WITHDRAW_FEE) : '—'}</span>
+          </div>
+        )}
+        <div className="small muted">
+          Hyperliquid sends USDC to this wallet&apos;s own address on Arbitrum and takes a {HYPERLIQUID_WITHDRAW_FEE} USDC fee. No
+          gas. USDC held by open orders or open positions isn&apos;t free until you cancel or close them.
+        </div>
+        {problem && <div className="small neg">{problem}</div>}
+        <ErrorNote error={error} />
+        <Button
+          loading={busy}
+          disabled={!amount || !!problem || !balances}
+          data-testid="hl-withdraw-confirm"
+          onClick={async () => {
+            setBusy(true);
+            setError(undefined);
+            try {
+              const res = await api.hyperliquidWithdraw(accountId, amount);
+              setSent({ receive: res.receive });
+              onDone();
+            } catch (e) {
+              setError((e as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Withdraw {amt > HYPERLIQUID_WITHDRAW_FEE && !problem ? usd(amt) : ''}
+        </Button>
+      </div>
+    </Sheet>
+  );
+}
+
 // ------------------------------------------------------------------ recovering non-pUSD deposits
 
 const USDC_POLYGON = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
@@ -748,7 +878,7 @@ function RecoveryCard({
   if (recovered === 'pusd') {
     return (
       <div className="panel stack" style={{ gap: 8 }} data-testid="withdraw-done">
-        <div style={{ fontWeight: 700 }}>pUSD is in your wallet</div>
+        <div style={{ fontWeight: 600 }}>pUSD is in your wallet</div>
         <div className="small ink2">
           It's on Polygon in {account?.name ?? 'this account'}. Convert it to USDC to use it anywhere.
         </div>
@@ -766,7 +896,7 @@ function RecoveryCard({
   if (recovered) {
     return (
       <div className="panel stack" style={{ gap: 8 }}>
-        <div style={{ fontWeight: 700 }}>Funds recovered to your wallet</div>
+        <div style={{ fontWeight: 600 }}>Funds recovered to your wallet</div>
         <div className="small ink2">Convert them to pUSD and add them to your trading balance in one step.</div>
         <Button small onClick={onConvert}>
           Convert to pUSD and add funds
@@ -823,7 +953,7 @@ function RecoveryCard({
   return (
     <div className="panel stack" style={{ gap: 8 }} data-testid="recovery-card">
       <div>
-        <div style={{ fontWeight: 700 }}>
+        <div style={{ fontWeight: 600 }}>
           {w
             ? `Withdrawing $${formatAmount(w.amount, 6, 2)} to your wallet`
             : state.stray.length
@@ -1000,7 +1130,7 @@ function GasTopUp({ gas, onFunded }: { gas: { address: string; have: string; nee
   const [qr, setQr] = useState<string>();
   const fired = useRef(false);
   useEffect(() => {
-    QRCode.toDataURL(gas.address, { margin: 1, width: 240, color: { dark: '#1a2233', light: '#ffffff' } }).then(setQr, () => {});
+    QRCode.toDataURL(gas.address, { margin: 1, width: 240, color: { dark: '#0b0b0d', light: '#ffffff' } }).then(setQr, () => {});
   }, [gas.address]);
   useEffect(() => {
     if (!account) return;
@@ -1359,7 +1489,7 @@ function ComboPositions({ combos }: { combos: ComboPosition[] }) {
                 </div>
               </div>
               <div className="end">
-                <div className="num" style={{ fontWeight: 750 }}>
+                <div className="num" style={{ fontWeight: 600 }}>
                   {shareCount(Number(c.sharesBalance))} shares
                 </div>
                 <div className={`small ${c.redeemable ? 'pos' : lost ? 'neg' : 'muted'}`}>{status}</div>
@@ -1385,7 +1515,7 @@ function ClosedPositions({ history, realized }: { history: PositionView[]; reali
         {realized !== undefined && (
           <div className="small num" data-testid="realized-total">
             <span className="muted">Realized P&amp;L </span>
-            <span className={realized >= 0 ? 'pos' : 'neg'} style={{ fontWeight: 700 }}>
+            <span className={realized >= 0 ? 'pos' : 'neg'} style={{ fontWeight: 600 }}>
               {signedUsd(realized)}
             </span>
           </div>
@@ -1425,7 +1555,7 @@ function ClosedCard({ p }: { p: PositionView }) {
           </div>
         </div>
         <div className="end">
-          <div className={`num ${Math.abs(pnl) < 0.005 ? 'muted' : pnl > 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 750 }}>
+          <div className={`num ${Math.abs(pnl) < 0.005 ? 'muted' : pnl > 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 600 }}>
             {signedUsd(pnl)}
           </div>
           <div className="small muted">{p.closedAt ? `Closed ${timeAgo(p.closedAt)}` : 'Closed'}</div>
@@ -1448,7 +1578,7 @@ function PositionCard({ p, accountId }: { p: PositionView; accountId: string }) 
           {p.subtitle && <div className="small muted ellipsis">{p.subtitle}</div>}
           <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
             <span className={`outcome-pill ${outcomeTone(p.outcome)}`}>{p.outcome}</span>
-            <span className="small num" style={{ fontWeight: 650 }}>
+            <span className="small num" style={{ fontWeight: 550 }}>
               {shareCount(p.shares)} shares
             </span>
             <VenueTag venue={p.venue} />
@@ -1463,11 +1593,11 @@ function PositionCard({ p, accountId }: { p: PositionView; accountId: string }) 
         <div className="end">
           {p.state === 'open' ? (
             <>
-              <div className="num" style={{ fontWeight: 750 }}>
+              <div className="num" style={{ fontWeight: 600 }}>
                 {p.value !== undefined ? usd(p.value) : '—'}
               </div>
               {p.pnl !== undefined && (
-                <div className={`small num ${p.pnl >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 650 }}>
+                <div className={`small num ${p.pnl >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 550 }}>
                   {signedUsd(p.pnl)}
                   {p.pnlPct !== undefined && ` (${signedPct(p.pnlPct)})`}
                 </div>

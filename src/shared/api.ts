@@ -114,6 +114,7 @@ export const WALLET_METHODS = [
   'perpTransfer',
   'hyperliquidBalances',
   'hyperliquidDeposit',
+  'hyperliquidWithdraw',
   'getContacts',
   'saveContact',
   'removeContact',

@@ -142,8 +142,14 @@ import {
   ARBITRUM_USDC,
   HYPERLIQUID_BRIDGE,
   HYPERLIQUID_MIN_DEPOSIT,
+  HYPERLIQUID_WITHDRAW_FEE,
   hyperliquidAccount,
+  hyperliquidUsd,
   outcomeToken,
+  spotToPerpsAction,
+  submitHyperliquidAction,
+  withdrawAction,
+  type HyperliquidUserAction,
 } from '../predictions/hyperliquid';
 import {
   encodePause,
@@ -3758,6 +3764,44 @@ export class WalletService {
     const patch = { title: `Deposited ${record.amount} USDC to Hyperliquid`, kind: 'contract' as const };
     await this.updateTx(record.networkId, record.hash, patch);
     return { ...record, ...patch };
+  }
+
+  /**
+   * Withdraws USDC from the account's Hyperliquid account back to this wallet on Arbitrum. The
+   * wallet builds and signs it itself, only from the user's request and only to its own address;
+   * Kairos is not involved. Withdrawals leave from perps, so spot USDC (where outcome trading keeps
+   * it) is moved to perps first. Hyperliquid takes a 1 USDC fee and pays out in a few minutes.
+   */
+  async hyperliquidWithdraw(
+    accountId: string,
+    amount: string,
+  ): Promise<{ amount: string; receive: string; destination: string }> {
+    const acct = await this.predictionAccount(accountId);
+    const pk = this.evmKey(acct);
+    const value = Number(hyperliquidUsd(Number(amount)));
+    if (!(value > HYPERLIQUID_WITHDRAW_FEE)) {
+      throw new Error(
+        `Withdraw more than ${HYPERLIQUID_WITHDRAW_FEE} USDC: Hyperliquid takes a ${HYPERLIQUID_WITHDRAW_FEE} USDC fee`,
+      );
+    }
+    const hl = await hyperliquidAccount(acct.evmAddress, this.fetchFn);
+    const available = Number(hyperliquidUsd(hl.perpsUsdc + hl.spotUsdc));
+    if (value > available) throw new Error(`Only ${available} USDC is free to withdraw on Hyperliquid`);
+    const sign = (a: HyperliquidUserAction) => evm.signTypedData(pk, a.typed as never);
+    let nonce = Date.now();
+    const shortfall = value - hl.perpsUsdc;
+    if (shortfall > 0) {
+      const move = Math.min(Math.ceil(Math.round(shortfall * 1e6) / 1e4) / 100, Number(hyperliquidUsd(hl.spotUsdc)));
+      const transfer = spotToPerpsAction(String(move), nonce++);
+      await submitHyperliquidAction(transfer, await sign(transfer), this.fetchFn);
+    }
+    const withdrawal = withdrawAction(acct.evmAddress, String(value), Math.max(nonce, Date.now()));
+    await submitHyperliquidAction(withdrawal, await sign(withdrawal), this.fetchFn);
+    return {
+      amount: String(value),
+      receive: hyperliquidUsd(value - HYPERLIQUID_WITHDRAW_FEE),
+      destination: acct.evmAddress,
+    };
   }
 
   async predictionCancel(accountId: string, orderIds: string[] | 'all'): Promise<CancelResult> {
