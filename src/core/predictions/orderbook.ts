@@ -21,7 +21,7 @@ export const PUBLIC_SUBPROTOCOL = 'kairos.marketdata.public.v1';
 
 // ------------------------------------------------------------------ protobuf wire format
 
-class Reader {
+export class Reader {
   pos = 0;
   constructor(private buf: Uint8Array) {}
   get done() {
@@ -40,6 +40,8 @@ class Reader {
   }
   bytes(): Uint8Array {
     const len = Number(this.varint());
+    // A length running past the end is a cut-off frame, never a shorter value.
+    if (this.pos + len > this.buf.length) throw new Error('truncated field');
     const out = this.buf.subarray(this.pos, this.pos + len);
     this.pos += len;
     return out;
@@ -54,7 +56,7 @@ class Reader {
 }
 
 /** Iterates (field number, wire type) pairs, letting the callback consume each value. */
-function readFields(buf: Uint8Array, onField: (field: number, wireType: number, r: Reader) => void) {
+export function readFields(buf: Uint8Array, onField: (field: number, wireType: number, r: Reader) => void) {
   const r = new Reader(buf);
   while (!r.done) {
     const key = Number(r.varint());

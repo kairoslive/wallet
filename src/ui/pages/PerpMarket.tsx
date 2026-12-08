@@ -11,11 +11,13 @@ import type {
   PerpVenue,
 } from '../../core/perps/types';
 import { isPerpVenue, perpVenueLabel } from '../../core/perps/types';
+import { withLivePerp } from '../../core/perps/stream';
 import { api } from '../lib/api';
 import { navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
 import { Button, ErrorNote, Field, Spinner, TopBar } from '../components/ui';
 import { Icon } from '../components/Icon';
+import { usePerpStream } from '../components/usePerpStream';
 
 type Interval = '15m' | '1h' | '4h' | '1d';
 type DetailTab = 'book' | 'trades' | 'funding';
@@ -45,7 +47,8 @@ export function PerpMarket() {
   const isolatedOnly = route.query.get('isolatedOnly') === '1';
   const collateral = route.query.get('collateral') || 'USDC';
 
-  const [snapshot, setSnapshot] = useState<PerpSnapshot>();
+  /** The book as it stood when the screen opened; the stream replaces it as soon as it connects. */
+  const [restSnapshot, setRestSnapshot] = useState<PerpSnapshot>();
   const [candles, setCandles] = useState<PerpCandle[]>([]);
   const [trades, setTrades] = useState<PerpTrade[]>([]);
   const [funding, setFunding] = useState<PerpFundingPoint[]>([]);
@@ -72,13 +75,24 @@ export function PerpMarket() {
     setError(undefined);
     try {
       const snap = await api.perpSnapshot(venue, mdInstrument, 10);
-      setSnapshot(snap);
+      setRestSnapshot(snap);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
   }, [venue, mdInstrument]);
+
+  // The stream is keyed by the canonical instrument id: from the list, else from the snapshot.
+  const {
+    book: liveBook,
+    state: liveState,
+    status: feed,
+  } = usePerpStream(venue, route.query.get('id') || restSnapshot?.instrumentId);
+  const snapshot = useMemo(
+    () => withLivePerp(restSnapshot, { venue, venueInstrumentId: mdInstrument }, { book: liveBook, state: liveState }),
+    [restSnapshot, venue, mdInstrument, liveBook, liveState],
+  );
 
   const loadCandles = useCallback(async () => {
     try {
@@ -220,7 +234,8 @@ export function PerpMarket() {
           </div>
         </div>
 
-        <ErrorNote error={error} />
+        {/* A snapshot that couldn't be fetched (rate limit) doesn't matter once the stream has the book. */}
+        <ErrorNote error={liveBook ? undefined : error} />
 
         {loading && !snapshot ? (
           <div className="center" style={{ padding: 24 }}>
@@ -465,7 +480,25 @@ export function PerpMarket() {
             </div>
 
             {detailTab === 'book' && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12 }} className="num">
+              <div className="row small" style={{ gap: 6 }} role="status" data-testid="perp-feed" data-status={feed}>
+                <span className={`live-dot ${feed}`} aria-hidden="true" />
+                <span className="muted">
+                  {feed === 'live'
+                    ? 'Live order book'
+                    : feed === 'waiting'
+                      ? 'Order book delayed'
+                      : feed === 'offline'
+                        ? 'Order book offline. Reconnecting…'
+                        : 'Connecting to the live order book…'}
+                </span>
+              </div>
+            )}
+            {detailTab === 'book' && (
+              <div
+                style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12 }}
+                className="num"
+                data-testid="perp-book"
+              >
                 <div>
                   <div className="muted" style={{ fontSize: 11, marginBottom: 4 }}>
                     Bids

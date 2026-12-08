@@ -262,6 +262,7 @@ export function Perps() {
                         venue: inst.executionVenue,
                         instrument: inst.executionInstrumentId,
                         mdInstrument: inst.venueInstrumentId,
+                        id: inst.instrumentId,
                         symbol: inst.displaySymbol,
                         maxLeverage: inst.maxLeverage ? String(inst.maxLeverage) : '',
                         isolatedOnly: inst.isolatedOnly ? '1' : '0',
