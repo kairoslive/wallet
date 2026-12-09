@@ -1,6 +1,6 @@
 # dApp integration guide
 
-Duo Wallet exposes standard interfaces, so most dApps work without Duo-specific code. This page lists exactly what is supported.
+Kairos Wallet exposes standard interfaces, so most dApps work without wallet-specific code. This page lists exactly what is supported.
 
 ## Detecting the wallet
 
@@ -9,8 +9,8 @@ Duo Wallet exposes standard interfaces, so most dApps work without Duo-specific 
 ```js
 window.addEventListener('eip6963:announceProvider', (event) => {
   const { info, provider } = event.detail;
-  if (info.rdns === 'app.duowallet') {
-    // info.name === 'Duo Wallet', info.icon is an SVG data URI
+  if (info.rdns === 'trade.kairos.wallet') {
+    // info.name === 'Kairos Wallet', info.icon is an SVG data URI
   }
 });
 window.dispatchEvent(new Event('eip6963:requestProvider'));
@@ -20,11 +20,11 @@ Libraries such as wagmi, RainbowKit, Web3Modal/AppKit and ConnectKit pick this u
 
 ### EVM: `window.ethereum`
 
-Duo sets `window.ethereum` only if no other wallet has already done so, and marks it with `isDuoWallet: true`. It is always reachable as `window.duoWallet.ethereum`.
+Kairos Wallet sets `window.ethereum` only if no other wallet has already done so, and marks it with `isKairosWallet: true`. It is always reachable as `window.kairosWallet.ethereum`.
 
 ### Solana: Wallet Standard
 
-Duo registers a Wallet Standard wallet named **Duo Wallet**, which `@solana/wallet-adapter` and other Wallet Standard-aware libraries discover automatically.
+Kairos Wallet registers a Wallet Standard wallet named **Kairos Wallet**, which `@solana/wallet-adapter` and other Wallet Standard-aware libraries discover automatically.
 
 |                      |                                                                                                                                               |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |

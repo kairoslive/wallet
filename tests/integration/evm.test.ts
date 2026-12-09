@@ -290,7 +290,7 @@ describe('EVM integration (anvil)', () => {
       fromAddress: ANVIL_ACCOUNT_0,
       toAddress: ANVIL_ACCOUNT_0,
       slippage: '0.005',
-      integrator: 'duo-wallet',
+      integrator: 'kairos-wallet',
     });
     expect(quote).toMatchObject({
       provider: 'lifi',

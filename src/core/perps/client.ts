@@ -193,7 +193,7 @@ export async function getPerpSnapshot(
   const frNum = raw.market_state?.funding_rate != null ? Number(raw.market_state.funding_rate) : NaN;
   const bestBid = bids[0]?.price;
   const bestAsk = asks[0]?.price;
-  const mid = priceOf('mid') ?? (bestBid !== undefined && bestAsk !== undefined ? (bestBid + bestAsk) / 2 : bestBid ?? bestAsk);
+  const mid = priceOf('mid') ?? (bestBid !== undefined && bestAsk !== undefined ? (bestBid + bestAsk) / 2 : (bestBid ?? bestAsk));
   return {
     venue: mdVenue,
     executionVenue: execVenue,

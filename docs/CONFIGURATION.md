@@ -52,25 +52,26 @@ Edit them under **Settings → Swap & data providers**.
 | -------------------- | ------------------------- | ------------------------------------------------------- |
 | LI.FI API URL        | `https://li.quest`        | Swaps (EVM and Solana) and all bridges.                 |
 | LI.FI API key        | —                         | Optional; raises rate limits. Sent as `x-lifi-api-key`. |
-| LI.FI integrator     | `duo-wallet`              | Identifies the wallet to LI.FI.                         |
+| LI.FI integrator     | `kairos-wallet`           | Identifies the wallet to LI.FI.                         |
 | Jupiter API URL      | `https://lite-api.jup.ag` | Solana swaps; also token metadata lookups.              |
 | Jupiter API key      | —                         | Optional; required if pointing at `api.jup.ag`.         |
 | Solana swaps use     | Jupiter                   | Jupiter or LI.FI for same-chain Solana swaps.           |
 | DefiLlama prices URL | `https://coins.llama.fi`  | USD prices for coins and tokens.                        |
 
-## Prediction markets (Kairos)
+## Prediction markets and perpetual futures (Kairos)
 
-Edit them under **Settings → Swap & data providers → Prediction markets (Kairos)**. Staging is the default during the pilot; see [PREDICTION_MARKETS.md](PREDICTION_MARKETS.md#configuration) for production values.
+Edit them under **Settings → Swap & data providers → Kairos**. Production is the default; switch to **Staging** from the Environment preset selector (which updates all four Kairos URLs together while keeping your partner id). See [PREDICTION_MARKETS.md](PREDICTION_MARKETS.md#configuration) for details.
 
-| Setting          | Default                                                                 |
-| ---------------- | ----------------------------------------------------------------------- |
-| Enabled          | On                                                                      |
-| Partner id       | `wallet-pilot`                                                          |
-| Wallet API URL   | `https://staging-execution.kairos.trade`                                |
-| Data API URL     | `https://staging-data.kairos.trade`                                     |
-| Market data URL  | `https://staging-md.kairos.trade`                                       |
-| Halliday API URL | `https://v2.prod.halliday.xyz`                                          |
-| Halliday key     | Publishable `pk_…` key (client-side by design; no secret keys are used) |
+| Setting          | Production default (default)                                            | Staging preset                           |
+| ---------------- | ----------------------------------------------------------------------- | ---------------------------------------- |
+| Enabled          | On                                                                      | On                                       |
+| Partner id       | `wallet-pilot`                                                          | `wallet-pilot`                           |
+| Wallet API URL   | `https://execution.kairos.trade`                                        | `https://staging-execution.kairos.trade` |
+| Data API URL     | `https://data.kairos.trade`                                             | `https://staging-data.kairos.trade`      |
+| Market data URL  | `https://md.kairos.trade`                                               | `https://staging-md.kairos.trade`        |
+| Stream URL (WS)  | `wss://stream.kairos.trade`                                             | `wss://staging-stream.kairos.trade`      |
+| Halliday API URL | `https://v2.prod.halliday.xyz`                                          | `https://v2.prod.halliday.xyz`           |
+| Halliday key     | Publishable `pk_…` key (client-side by design; no secret keys are used) | Same                                     |
 
 ## Wallet preferences
 

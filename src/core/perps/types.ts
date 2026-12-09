@@ -153,12 +153,7 @@ export interface PerpWithdrawAction {
   amount: string;
 }
 
-export type PerpAction =
-  | PerpSetupAction
-  | PerpOrderAction
-  | PerpCancelAction
-  | PerpDepositAction
-  | PerpWithdrawAction;
+export type PerpAction = PerpSetupAction | PerpOrderAction | PerpCancelAction | PerpDepositAction | PerpWithdrawAction;
 
 // ------------------------------------------------------------------ v3 execution reads & results
 
