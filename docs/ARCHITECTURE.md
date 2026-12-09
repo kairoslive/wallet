@@ -1,6 +1,6 @@
 # Architecture
 
-Duo Wallet is a Manifest V3 Chrome extension. All wallet logic lives in `src/core`, a Chrome-agnostic TypeScript library that is unit- and integration-tested in Node. The extension pieces are thin adapters around it.
+Kairos Wallet is a Manifest V3 Chrome extension. All wallet logic lives in `src/core`, a Chrome-agnostic TypeScript library that is unit- and integration-tested in Node. The extension pieces are thin adapters around it.
 
 ```
  Web page (dApp)                    Extension
@@ -34,7 +34,7 @@ The single owner of wallet state. Responsibilities:
 - **Settings and networks:** validation, defaults, and custom networks.
 - **Data:** tokens, balances and prices; sending (preview → send → wait); history; swaps and bridges.
 - **Site data:** dApp permissions and the address book.
-- **Prediction markets:** Kairos market data, trading setup, orders and cancels. Every Kairos signing request passes `src/core/predictions/verify.ts` before the account key signs it.
+- **Prediction markets and perpetual futures:** Kairos v3 partner integration (`src/core/predictions/`, `src/core/perps/`, `src/core/deposits/`). Handles multi-venue prediction markets (Polymarket, Predict.fun, Hyperliquid), cross-venue smart order routing, combos, funded buys (`/v3/trade-plans`) and on-chain position operations (`/v3/onchain-intents`) via `@kairos.trade/sdk`, trading fee settlement (`/v3/fees`, auto-settled from the background service worker after fills), and perpetual futures (`perpSetup`, `perpOrder`, `perpCancel`, `perpDeposit`, `perpWithdraw`, plus live `perps_book` / `perps_state` WebSocket frames). Every Kairos signing request passes `src/core/predictions/verify.ts` (or `@kairos.trade/sdk` plan verification) before the account key signs it.
 
 It depends only on a `KVStore` interface (`src/core/storage.ts`): `chrome.storage` in the extension, and an in-memory store in tests. Storage read-modify-write sections are serialized with a mutex.
 
@@ -53,7 +53,7 @@ Translates EIP-1193 and Wallet Standard requests into `WalletService` calls. It 
 ### Content script and in-page providers
 
 - `content.js` relays `window.postMessage` traffic to a long-lived `chrome.runtime` port, and reconnects after service-worker restarts.
-- `inpage.js` implements `window.ethereum` (EIP-1193), announces itself via EIP-6963, and registers a Wallet Standard Solana wallet. If another wallet already set `window.ethereum`, it leaves it alone; dApps can still find Duo through EIP-6963.
+- `inpage.js` implements `window.ethereum` (EIP-1193), announces itself via EIP-6963 (`trade.kairos.wallet`), and registers a Wallet Standard Solana wallet. If another wallet already set `window.ethereum`, it leaves it alone; dApps can still find Kairos Wallet through EIP-6963 or `window.kairosWallet.ethereum`.
 
 ### UI (`src/ui`)
 

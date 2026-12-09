@@ -25,7 +25,9 @@ try {
     ['store/icon-128.png', 128, 16],
   ]) {
     await page.setViewportSize({ width: size, height: size });
-    await page.setContent(`<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>${KAIROS_MARK_SVG(size, pad)}`);
+    await page.setContent(
+      `<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>${KAIROS_MARK_SVG(size, pad)}`,
+    );
     await page.screenshot({ path, omitBackground: true });
   }
 } finally {

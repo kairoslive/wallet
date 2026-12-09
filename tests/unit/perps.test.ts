@@ -42,7 +42,19 @@ describe('perps client', () => {
   it('fetches venues and instruments from data API', async () => {
     const venues = await getPerpVenues(
       cfg,
-      jsonFetch([{ venue: 'hyperliquid', environment: 'mainnet', instruments: true, book: true, trades: true, candles: true, funding: true, market_state: true, notes: ['ok'] }]),
+      jsonFetch([
+        {
+          venue: 'hyperliquid',
+          environment: 'mainnet',
+          instruments: true,
+          book: true,
+          trades: true,
+          candles: true,
+          funding: true,
+          market_state: true,
+          notes: ['ok'],
+        },
+      ]),
     );
     expect(venues[0].venue).toBe('hyperliquid');
     expect(venues[0].marketState).toBe(true);
@@ -189,12 +201,29 @@ describe('perps client', () => {
 
   it('sends X-Kairos-Wallet-Api: 2 and SIWE auth on v3 perp reads', async () => {
     const seen: { url: string; headers: HeadersInit | undefined }[] = [];
-    const mock = jsonFetch({ venue: 'hyperliquid_perps', wallet: '0x1111111111111111111111111111111111111111', account: null, positions: [], observedAt: null, readAt: '2026-12-07T00:00:00Z', orders: [] }, (url, init) => {
-      seen.push({ url, headers: init?.headers });
-    });
+    const mock = jsonFetch(
+      {
+        venue: 'hyperliquid_perps',
+        wallet: '0x1111111111111111111111111111111111111111',
+        account: null,
+        positions: [],
+        observedAt: null,
+        readAt: '2026-12-07T00:00:00Z',
+        orders: [],
+      },
+      (url, init) => {
+        seen.push({ url, headers: init?.headers });
+      },
+    );
 
     await getPerpPortfolio(cfg, '0x1111111111111111111111111111111111111111', 'tok-123', 'hyperliquid_perps', mock);
-    await getPerpOrders(cfg, '0x1111111111111111111111111111111111111111', 'tok-123', { venue: 'polymarket_perps', open: true }, mock);
+    await getPerpOrders(
+      cfg,
+      '0x1111111111111111111111111111111111111111',
+      'tok-123',
+      { venue: 'polymarket_perps', open: true },
+      mock,
+    );
     await getPerpTransfer(cfg, '0x1111111111111111111111111111111111111111', 'tok-123', 'tx-1', mock);
 
     expect(seen).toHaveLength(3);
@@ -204,8 +233,12 @@ describe('perps client', () => {
       expect(h['X-Kairos-Partner-Id']).toBe('test-partner');
       expect(h.Authorization).toBe('SIWE tok-123');
     }
-    expect(seen[0].url).toContain('/v3/wallets/0x1111111111111111111111111111111111111111/perp-portfolio?venue=hyperliquid_perps');
-    expect(seen[1].url).toContain('/v3/wallets/0x1111111111111111111111111111111111111111/perp-orders?venue=polymarket_perps&open=true');
+    expect(seen[0].url).toContain(
+      '/v3/wallets/0x1111111111111111111111111111111111111111/perp-portfolio?venue=hyperliquid_perps',
+    );
+    expect(seen[1].url).toContain(
+      '/v3/wallets/0x1111111111111111111111111111111111111111/perp-orders?venue=polymarket_perps&open=true',
+    );
     expect(seen[2].url).toContain('/v3/wallets/0x1111111111111111111111111111111111111111/perp-transfers/tx-1');
   });
 });
@@ -217,21 +250,53 @@ describe('verifySigningRequest for v3 perps actions', () => {
   it('accepts valid PlacePerpOrder and rejects mismatched instrument', () => {
     const td = {
       domain: { name: 'Kairos', version: '1', chainId: 137 },
-      types: { PlacePerpOrder: [{ name: 'instrument', type: 'string' }, { name: 'side', type: 'string' }] },
+      types: {
+        PlacePerpOrder: [
+          { name: 'instrument', type: 'string' },
+          { name: 'side', type: 'string' },
+        ],
+      },
       primaryType: 'PlacePerpOrder',
       message: { instrument: 'BTC', side: 'buy' },
     };
     expect(() =>
       verifySigningRequest(
         { method: 'eth_signTypedData_v4', params: [wallet, JSON.stringify(td)] },
-        { wallet, tradingWallet, action: { type: 'perpOrder', venue: 'hyperliquid_perps', instrument: 'BTC', side: 'buy', orderType: 'market', price: '50000', quantity: '0.01' } },
+        {
+          wallet,
+          tradingWallet,
+          action: {
+            type: 'perpOrder',
+            venue: 'hyperliquid_perps',
+            instrument: 'BTC',
+            side: 'buy',
+            orderType: 'market',
+            price: '50000',
+            quantity: '0.01',
+          },
+        },
       ),
     ).not.toThrow();
 
     expect(() =>
       verifySigningRequest(
-        { method: 'eth_signTypedData_v4', params: [wallet, JSON.stringify({ ...td, message: { instrument: 'ETH', side: 'buy' } })] },
-        { wallet, tradingWallet, action: { type: 'perpOrder', venue: 'hyperliquid_perps', instrument: 'BTC', side: 'buy', orderType: 'market', price: '50000', quantity: '0.01' } },
+        {
+          method: 'eth_signTypedData_v4',
+          params: [wallet, JSON.stringify({ ...td, message: { instrument: 'ETH', side: 'buy' } })],
+        },
+        {
+          wallet,
+          tradingWallet,
+          action: {
+            type: 'perpOrder',
+            venue: 'hyperliquid_perps',
+            instrument: 'BTC',
+            side: 'buy',
+            orderType: 'market',
+            price: '50000',
+            quantity: '0.01',
+          },
+        },
       ),
     ).toThrow(UnsafeSigningRequestError);
   });
@@ -259,7 +324,11 @@ describe('verifySigningRequest for v3 perps actions', () => {
     expect(() =>
       verifySigningRequest(
         { method: 'eth_signTypedData_v4', params: [wallet, JSON.stringify(cancelTd)] },
-        { wallet, tradingWallet, action: { type: 'perpCancel', venue: 'polymarket_perps', clientOrderId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } },
+        {
+          wallet,
+          tradingWallet,
+          action: { type: 'perpCancel', venue: 'polymarket_perps', clientOrderId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+        },
       ),
     ).not.toThrow();
 
@@ -278,7 +347,12 @@ describe('verifySigningRequest for v3 perps actions', () => {
 
     const withdrawTd = {
       domain: { name: 'Polymarket', version: '1', chainId: 137 },
-      types: { Withdraw: [{ name: 'account', type: 'address' }, { name: 'to', type: 'address' }] },
+      types: {
+        Withdraw: [
+          { name: 'account', type: 'address' },
+          { name: 'to', type: 'address' },
+        ],
+      },
       primaryType: 'Withdraw',
       message: { account: wallet, to: tradingWallet },
     };
