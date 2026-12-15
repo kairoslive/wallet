@@ -1,20 +1,22 @@
-import { FeeVenueCard } from '../components/PredictionFees';
+import { FeeVenueCard, UnifiedFeeCard } from '../components/PredictionFees';
 import { Empty, ErrorNote, Spinner, TopBar } from '../components/ui';
 import { useFees } from '../lib/predictQueries';
 import { useWallet } from '../lib/store';
 
-/** Trading fees owed per venue, how close each is to stopping buys, and paying them. */
+/** Trading fees owed per venue and on the unified Enterprise SOR ledger, and paying them. */
 export function PredictFees() {
   const { account } = useWallet();
   const accountId = account?.evmAddress ? account.id : undefined;
   const fees = useFees(accountId, { refreshMs: 20_000 });
+  const hasUnified = fees.data?.unifiedOwedMicroUsd !== undefined;
+  const isEmpty = fees.data && !fees.data.venues.length && !hasUnified;
   return (
     <div className="screen">
       <TopBar title="Trading fees" />
       <div className="screen-body stack" style={{ gap: 12 }} data-testid="fees-screen">
         <div className="small muted">
-          Kairos and partner fees on your fills add up here, per network. The wallet pays them on its own right after each trade,
-          as a separate payment; anything still owed can be settled here. Fees are never taken from your orders.
+          Review SOR fees here and choose a network to pay from. The wallet still pays individual venue fees automatically after
+          trades.
         </div>
         {!accountId && <div className="notice">Switch to an account with an EVM address to see trading fees.</div>}
         {fees.loading && accountId && (
@@ -23,7 +25,8 @@ export function PredictFees() {
           </div>
         )}
         <ErrorNote error={fees.error} />
-        {fees.data && !fees.data.venues.length && <Empty title="No trading fees">Fees show here once your orders fill.</Empty>}
+        {isEmpty && <Empty title="No trading fees">Fees show here once your orders fill.</Empty>}
+        {accountId && hasUnified && fees.data && <UnifiedFeeCard accountId={accountId} summary={fees.data} />}
         {accountId &&
           fees.data?.venues.map((row) => <FeeVenueCard key={`${accountId}:${row.venue}`} accountId={accountId} row={row} />)}
       </div>

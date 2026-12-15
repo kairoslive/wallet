@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   PerpCandle,
+  PerpFundingForecast,
   PerpFundingPoint,
+  PerpInstrumentMatch,
   PerpMarginMode,
   PerpOrderType,
+  PerpRouteQuote,
   PerpSide,
   PerpSnapshot,
   PerpTimeInForce,
@@ -11,8 +14,11 @@ import type {
   PerpVenue,
 } from '../../core/perps/types';
 import { isPerpVenue, perpVenueLabel } from '../../core/perps/types';
+import { perpRouteEnabled } from '../../core/perps/routing';
 import { withLivePerp } from '../../core/perps/stream';
 import { isPerpNotSetUp } from '../../core/perps/setup';
+import { PredictionOrderError } from '../../core/predictions/execution';
+import { FeeBlockedNotice } from '../components/PredictionFees';
 import { api } from '../lib/api';
 import { navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
@@ -37,16 +43,18 @@ function fmtFunding(rate: number | undefined): string {
 }
 
 export function PerpMarket() {
-  const { account, toast } = useWallet();
+  const { account, state: walletState, toast } = useWallet();
   const route = useRoute();
   const rawVenue = route.query.get('venue') ?? 'hyperliquid_perps';
   const venue: PerpVenue = isPerpVenue(rawVenue) ? rawVenue : 'hyperliquid_perps';
   const instrument = route.query.get('instrument') ?? 'BTC';
   const mdInstrument = route.query.get('mdInstrument') || instrument;
   const symbol = route.query.get('symbol') || instrument;
+  const baseAsset = symbol.split('-')[0].trim().toUpperCase();
   const maxLeverage = Number(route.query.get('maxLeverage')) || 20;
   const isolatedOnly = route.query.get('isolatedOnly') === '1';
   const collateral = route.query.get('collateral') || 'USDC';
+  const stagingRouting = perpRouteEnabled(walletState?.settings?.apis?.kairosExecutionUrl ?? '');
 
   /** The book as it stood when the screen opened; the stream replaces it as soon as it connects. */
   const [restSnapshot, setRestSnapshot] = useState<PerpSnapshot>();
@@ -70,10 +78,102 @@ export function PerpMarket() {
   const [postOnly, setPostOnly] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string>();
+  const [feeBlock, setFeeBlock] = useState<PredictionOrderError>();
   /** Whether this wallet has the venue enabled; unknown until Kairos answers. The first order enables it. */
   const [enabled, setEnabled] = useState<boolean>();
+  // Cross-venue routing state (read-only compare everywhere; executable Smart Route on Staging).
+  const [match, setMatch] = useState<PerpInstrumentMatch>();
+  const [routeQuote, setRouteQuote] = useState<PerpRouteQuote>();
+  const [quotingRoute, setQuotingRoute] = useState(false);
+  const [smartRoute, setSmartRoute] = useState(false);
+  const [routeReview, setRouteReview] = useState<{
+    id: string;
+    actionId: string;
+    selectedVenue: PerpVenue;
+    instrument: string;
+    baseQuantity: string;
+    signedPrice: string;
+    maxPricePerBase: string;
+    expiresAtMs: number;
+  }>();
+  const [shortfalls, setShortfalls] = useState<PerpFundingForecast[]>();
+  const [confirmingRoute, setConfirmingRoute] = useState(false);
 
+  const ticketRevision = useRef(0);
   const accountId = account?.id;
+  // Keep the action through popup closes. A fresh client order ID could duplicate a lost fill.
+  const pendingKey = stagingRouting && accountId ? `perp-route:${accountId}:${baseAsset}` : undefined;
+  const [checking, setChecking] = useState(false);
+  const pendingId = pendingKey && localStorage.getItem(pendingKey);
+  const needsStatus = !!pendingId && side === 'buy' && !reduceOnly;
+  const canSmartRoute = stagingRouting && !!match?.routable && side === 'buy' && orderType === 'market' && !reduceOnly;
+  const useSmartRoute = canSmartRoute && smartRoute;
+
+  useEffect(() => {
+    let active = true;
+    setMatch(undefined);
+    api
+      .perpInstrumentMatches?.(baseAsset)
+      ?.then((rows) => {
+        if (!active) return;
+        setMatch(rows.find((r) => r.baseAsset.toUpperCase() === baseAsset));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [baseAsset]);
+
+  useEffect(() => {
+    ticketRevision.current++;
+    setRouteReview(undefined);
+    setShortfalls(undefined);
+  }, [accountId, baseAsset, instrument, venue, side, orderType, quantity, reduceOnly, useSmartRoute]);
+
+  useEffect(() => {
+    if (!routeReview) return;
+    const timer = setTimeout(
+      () => {
+        setRouteReview(undefined);
+        setSubmitError('Route expired. Preview again for current prices.');
+      },
+      Math.max(0, routeReview.expiresAtMs - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [routeReview]);
+
+  useEffect(() => {
+    setQuotingRoute(false);
+    setRouteQuote(undefined);
+    if (!accountId || !match?.routable) {
+      setRouteQuote(undefined);
+      return;
+    }
+    const q = quantity.trim();
+    if (!q || !(Number(q) > 0)) {
+      setRouteQuote(undefined);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      setQuotingRoute(true);
+      api
+        .perpRouteQuote(accountId, { asset: baseAsset, side, baseQuantity: q })
+        .then((res) => {
+          if (active) setRouteQuote(res.quote);
+        })
+        .catch(() => {
+          if (active) setRouteQuote(undefined);
+        })
+        .finally(() => {
+          if (active) setQuotingRoute(false);
+        });
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [accountId, match?.routable, baseAsset, side, quantity]);
   const checkEnabled = useCallback(async () => {
     if (!accountId) return;
     try {
@@ -157,8 +257,10 @@ export function PerpMarket() {
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!account) return;
+    if (!account || submitting || confirmingRoute || routeReview || needsStatus) return;
     setSubmitError(undefined);
+    setFeeBlock(undefined);
+    setShortfalls(undefined);
     const q = quantity.trim();
     if (!q || Number(q) <= 0) {
       setSubmitError('Enter a valid quantity');
@@ -180,6 +282,32 @@ export function PerpMarket() {
 
     setSubmitting(true);
     try {
+      if (useSmartRoute) {
+        const revision = ticketRevision.current;
+        const prepared = await api.perpPrepareRoutedBuy(account.id, {
+          asset: baseAsset,
+          baseQuantity: q,
+          maxPricePerBase: orderPrice,
+        });
+        if (revision !== ticketRevision.current) return;
+        if (prepared.kind === 'review') {
+          setRouteReview(prepared);
+          return;
+        }
+        if (prepared.kind === 'shortfall') {
+          setShortfalls(prepared.forecasts);
+          setSubmitError(prepared.message);
+          return;
+        }
+        if (prepared.kind === 'funding') {
+          setSubmitError(`Additional funding required on ${perpVenueLabel(prepared.step.selectedVenue)}.`);
+          return;
+        }
+        toast(`Routed Long ${baseAsset} via ${perpVenueLabel(prepared.selectedVenue)}: ${prepared.result.status}`);
+        setQuantity('');
+        void loadData();
+        return;
+      }
       const res = await api.perpOrder(account.id, {
         venue,
         instrument,
@@ -197,11 +325,70 @@ export function PerpMarket() {
       setQuantity('');
       void loadData();
     } catch (err) {
-      setSubmitError((err as Error).message);
+      if (err instanceof PredictionOrderError && err.code === 'FEE_SETTLEMENT_REQUIRED') {
+        setFeeBlock(err);
+      } else {
+        setSubmitError((err as Error).message);
+      }
     } finally {
       setSubmitting(false);
       // The order enables the venue first, so that may have happened even if the order then failed.
       void checkEnabled();
+    }
+  };
+
+  async function checkRoute(key: string, actionId: string) {
+    if (!account || checking) return;
+    setChecking(true);
+    try {
+      const step = await api.perpRoutedBuyStatus(account.id, actionId);
+      if (step.id !== actionId || (step.status !== 'done' && step.status !== 'failed')) {
+        setSubmitError('Order outcome pending. Check status again before placing another buy.');
+        return;
+      }
+      if (localStorage.getItem(key) !== actionId) return;
+      localStorage.removeItem(key);
+      setQuantity('');
+      if (step.status === 'failed') setSubmitError(step.error || 'The routed buy failed.');
+      else {
+        setSubmitError(undefined);
+        toast(`Routed buy via ${perpVenueLabel(step.selectedVenue)} · ${step.result?.status ?? 'completed'}`);
+      }
+      void loadData();
+    } catch {
+      setSubmitError('Could not confirm the previous order. Check its status again.');
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  const handleConfirmRoutedBuy = async () => {
+    if (!pendingKey || localStorage.getItem(pendingKey)) return;
+    if (!account || !routeReview || confirmingRoute || !useSmartRoute || Date.now() >= routeReview.expiresAtMs) return;
+    setConfirmingRoute(true);
+    setSubmitError(undefined);
+    setFeeBlock(undefined);
+    try {
+      localStorage.setItem(pendingKey, routeReview.actionId);
+      const res = await api.perpExecuteRoutedBuy(account.id, routeReview.id);
+      localStorage.removeItem(pendingKey);
+      toast(`Routed Long ${baseAsset} via ${perpVenueLabel(routeReview.selectedVenue)}: ${res.status}`);
+      setRouteReview(undefined);
+      setQuantity('');
+      void loadData();
+    } catch (err) {
+      if (err instanceof PredictionOrderError && err.code === 'FEE_SETTLEMENT_REQUIRED') {
+        localStorage.removeItem(pendingKey);
+        setFeeBlock(err);
+      } else if (err instanceof PredictionOrderError && err.code === 'PERP_ROUTE_NOT_SUBMITTED') {
+        localStorage.removeItem(pendingKey);
+        setSubmitError(err.message);
+      } else {
+        await checkRoute(pendingKey, routeReview.actionId);
+      }
+      setRouteReview(undefined);
+    } finally {
+      setConfirmingRoute(false);
     }
   };
 
@@ -359,38 +546,46 @@ export function PerpMarket() {
                     </button>
                   ))}
                 </div>
-                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                  {!isolatedOnly && (
-                    <button
-                      type="button"
-                      className="chip"
-                      onClick={() => setMarginMode((m) => (m === 'cross' ? 'isolated' : 'cross'))}
-                    >
-                      {marginMode === 'cross' ? 'Cross' : 'Isolated'}
-                    </button>
-                  )}
-                  <span className="chip num" style={{ color: 'var(--ink-2)' }}>
+                {!useSmartRoute && (
+                  <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                    {!isolatedOnly && (
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => setMarginMode((m) => (m === 'cross' ? 'isolated' : 'cross'))}
+                      >
+                        {marginMode === 'cross' ? 'Cross' : 'Isolated'}
+                      </button>
+                    )}
+                    <span className="chip num" style={{ color: 'var(--ink-2)' }}>
+                      {leverage}x
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {useSmartRoute ? (
+                <div className="notice">
+                  Uses the selected venue’s existing leverage and margin settings. Staging can trade real funds.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    Leverage
+                  </span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={maxLeverage}
+                    value={leverage}
+                    onChange={(e) => setLeverage(Number(e.target.value))}
+                    style={{ flex: 1, accentColor: 'var(--accent)' }}
+                  />
+                  <span className="num" style={{ fontSize: 12, width: 32, textAlign: 'right' }}>
                     {leverage}x
                   </span>
                 </div>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className="muted" style={{ fontSize: 11 }}>
-                  Leverage
-                </span>
-                <input
-                  type="range"
-                  min={1}
-                  max={maxLeverage}
-                  value={leverage}
-                  onChange={(e) => setLeverage(Number(e.target.value))}
-                  style={{ flex: 1, accentColor: 'var(--accent)' }}
-                />
-                <span className="num" style={{ fontSize: 12, width: 32, textAlign: 'right' }}>
-                  {leverage}x
-                </span>
-              </div>
+              )}
 
               {orderType === 'limit' && (
                 <Field label="Limit price (USD)" htmlFor="perp-price">
@@ -441,7 +636,7 @@ export function PerpMarket() {
                 )}
               </div>
 
-              {notional !== undefined && (
+              {!useSmartRoute && notional !== undefined && (
                 <div className="muted num" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
                   <span>Est. notional</span>
                   <span>
@@ -451,9 +646,137 @@ export function PerpMarket() {
                 </div>
               )}
 
+              {canSmartRoute && (
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }} data-testid="perp-route-mode">
+                  <button
+                    type="button"
+                    className="chip"
+                    style={
+                      !smartRoute ? { background: 'var(--surface-3)', borderColor: 'var(--dim)', color: 'var(--ink)' } : undefined
+                    }
+                    onClick={() => setSmartRoute(false)}
+                  >
+                    Direct · {perpVenueLabel(venue)}
+                  </button>
+                  <button
+                    type="button"
+                    className="chip"
+                    style={
+                      smartRoute ? { background: 'var(--surface-3)', borderColor: 'var(--dim)', color: 'var(--ink)' } : undefined
+                    }
+                    onClick={() => setSmartRoute(true)}
+                    data-testid="perp-smart-route-toggle"
+                  >
+                    Smart Route (Staging)
+                  </button>
+                </div>
+              )}
+
+              {match?.routable && (quotingRoute || routeQuote) && (
+                <div className="panel stack" style={{ gap: 4, padding: 8, fontSize: 12 }} data-testid="perp-route-compare">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="muted">Cross-venue compare</span>
+                    {quotingRoute ? (
+                      <Spinner size={12} />
+                    ) : (
+                      routeQuote && (
+                        <strong data-testid="perp-route-best">
+                          Best:{' '}
+                          {routeQuote.best_venue_with_fees
+                            ? perpVenueLabel(routeQuote.best_venue_with_fees)
+                            : routeQuote.best_venue
+                              ? perpVenueLabel(routeQuote.best_venue)
+                              : 'Unavailable'}
+                        </strong>
+                      )
+                    )}
+                  </div>
+                  {routeQuote?.quotes.map((leg) => (
+                    <div key={leg.venue} className="num" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span className="muted">{perpVenueLabel(leg.venue)}</span>
+                      <span>
+                        VWAP ${fmtPrice(Number(leg.vwap_usd))}
+                        {leg.taker_fee_usd ? ` · fee $${Number(leg.taker_fee_usd).toFixed(4)}` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {routeReview && (
+                <div className="panel stack" style={{ gap: 6, padding: 10, fontSize: 12 }} data-testid="perp-route-review">
+                  <div style={{ fontWeight: 600 }}>Review routed buy</div>
+                  <div className="kv">
+                    <span>Immediate or cancel</span>
+                    <strong>
+                      {routeReview.baseQuantity} {baseAsset}
+                    </strong>
+                  </div>
+                  <div className="kv">
+                    <span>Max. notional before fees</span>
+                    <strong>
+                      $
+                      {(Number(routeReview.baseQuantity) * Number(routeReview.signedPrice)).toLocaleString('en-US', {
+                        maximumFractionDigits: 6,
+                      })}
+                    </strong>
+                  </div>
+                  <div className="kv">
+                    <span>Selected venue</span>
+                    <span data-testid="perp-route-selected">{perpVenueLabel(routeReview.selectedVenue)}</span>
+                  </div>
+                  <div className="kv">
+                    <span>Instrument</span>
+                    <span className="num">{routeReview.instrument}</span>
+                  </div>
+                  <div className="kv">
+                    <span>Limit / cap</span>
+                    <span className="num">
+                      ${fmtPrice(Number(routeReview.signedPrice))} (max ${fmtPrice(Number(routeReview.maxPricePerBase))})
+                    </span>
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      style={{ flex: 1 }}
+                      onClick={() => setRouteReview(undefined)}
+                      disabled={confirmingRoute}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      style={{ flex: 1 }}
+                      loading={confirmingRoute}
+                      onClick={() => void handleConfirmRoutedBuy()}
+                      data-testid="perp-route-confirm"
+                    >
+                      Confirm routed buy
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {shortfalls && shortfalls.length > 0 && (
+                <div className="notice stack" style={{ gap: 4, fontSize: 12 }} data-testid="perp-route-shortfalls">
+                  <strong>Margin shortfall by venue</strong>
+                  {shortfalls.map((f) => (
+                    <div key={f.venue} className="num">
+                      {perpVenueLabel(f.venue)}: need {f.margin.shortfall} {f.margin.collateral_asset} more (avail{' '}
+                      {f.margin.available} / req {f.margin.required})
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {feeBlock && account && (
+                <FeeBlockedNotice accountId={account.id} error={feeBlock} onSettled={() => setFeeBlock(undefined)} />
+              )}
+
               <ErrorNote error={submitError} />
 
-              {enabled === false && (
+              {enabled === false && !useSmartRoute && (
                 <div className="notice info" style={{ fontSize: 12 }} data-testid="perp-first-order">
                   {venue === 'polymarket_perps'
                     ? `Your first order also turns on ${perpVenueLabel(venue)} for this wallet: one extra signature, no gas. It lasts 7 days, then your next order renews it.`
@@ -461,9 +784,20 @@ export function PerpMarket() {
                 </div>
               )}
 
-              <Button type="submit" block loading={submitting} disabled={!quantity}>
-                {side === 'buy' ? `Long ${symbol}` : `Short ${symbol}`}
-              </Button>
+              {needsStatus && pendingKey && pendingId && !confirmingRoute && (
+                <div className="notice stack">
+                  <span>A previous routed buy may have filled. Check it before buying again.</span>
+                  <small style={{ overflowWrap: 'anywhere' }}>Action {pendingId}</small>
+                  <Button type="button" loading={checking} onClick={() => void checkRoute(pendingKey, pendingId)}>
+                    Check order status
+                  </Button>
+                </div>
+              )}
+              {!routeReview && !needsStatus && (
+                <Button type="submit" block loading={submitting} disabled={!quantity}>
+                  {useSmartRoute ? `Preview Smart Route (${baseAsset})` : side === 'buy' ? `Long ${symbol}` : `Short ${symbol}`}
+                </Button>
+              )}
             </form>
 
             {/* Book / Trades / Funding Tabs */}

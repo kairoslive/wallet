@@ -90,22 +90,73 @@ export interface OrderInput {
 }
 
 /**
- * Kairos' smart order routing: one buy split across every venue the market is linked to, cheapest
- * first. Each leg is an ordinary venue order the wallet signs on its own.
+ * Kairos' smart order routing: one buy or sell split across every venue the market is linked to,
+ * best price first. Each leg is an ordinary venue order the wallet signs on its own.
  */
 export interface RoutedOrderInput {
   /** Any linked venue's market, as in an order. */
   market: string;
   /** `Yes`/`No` or any linked venue's own name for that side. */
   outcome: string;
-  /** Shares to receive in total, across venues. */
+  /** Defaults to `buy` on the API when omitted. */
+  side?: Side;
+  /** Shares to buy or sell in total, across venues. */
   size: string;
-  /** Highest price per share any leg may cost, venue fees included (0–1). */
+  /** Worst fee-inclusive price per share (ceiling on buys, floor on sells), 0–1. */
   maxPrice?: string;
   /** Fee-inclusive distance from the best level, in whole cents (1–99). */
   slippageCents?: number;
   timeInForce?: 'FAK' | 'IOC';
   clientOrderId?: string;
+}
+
+export type FeeBillingMode = 'sor_active' | 'sor_shadow';
+export type FeeBillingScope = 'route_parent' | 'per_leg';
+export type SorBenchmarkKind = 'second_best_venue' | 'reference_venue' | 'best_single_venue';
+
+/** Pre-transaction Enterprise SOR fee and savings estimate attached to routed quotes and steps. */
+export interface SorFeeEstimate {
+  billingMode: FeeBillingMode;
+  isEstimate: boolean;
+  benchmarkKind: SorBenchmarkKind;
+  benchmarkVenue: string | null;
+  estimatedBenchmarkPrice: string | null;
+  estimatedFillPrice: string;
+  estimatedSavingsUsd: string;
+  estimatedSavingsBps: string;
+  estimatedKairosFeeUsd: string;
+  estimatedPartnerFeeUsd: string;
+  estimatedTotalFeeUsd: string;
+  maxFeeUsd: string | null;
+  uncapped: boolean;
+  isFullClose?: boolean;
+}
+
+/** Single-donor or multi-donor funding limits accepted by `POST /v3/wallets/{address}/route-quote`. */
+export interface WalletRouteFundingSource {
+  sourceChainId: string;
+  sourceToken: string;
+  maxAmountRaw: string;
+  slippageBps?: number;
+  maxGasCostRaw?: string;
+}
+
+export type WalletRouteFundingInput =
+  | WalletRouteFundingSource
+  | {
+      sources: WalletRouteFundingSource[];
+    };
+
+/** Request body for `POST /v3/wallets/{address}/route-quote` (prediction markets). */
+export interface WalletRouteQuoteInput {
+  market: string;
+  outcome: string;
+  side?: Side;
+  size: string;
+  maxPrice?: string;
+  slippageCents?: number;
+  timeInForce?: 'FAK' | 'IOC';
+  funding?: WalletRouteFundingInput;
 }
 
 export type Action =
@@ -119,14 +170,22 @@ export type Action =
   | { type: 'cancel'; all: true }
   | PerpAction;
 
-/** A routed order's plan, as Kairos sends it on every step (decimal strings). */
+/** A routed order's plan, as Kairos sends it on `/route-quote` and every routed step (decimal strings). */
 export interface WalletRoute {
+  linkId?: string;
   linkTitle?: string;
+  side?: Side;
+  isFullClose?: boolean;
   requested?: string;
   planned?: string;
   unfilled?: string;
   blendedEffective?: string | null;
   stop?: string;
+  feeBillingMode?: FeeBillingMode;
+  feeBillingScope?: FeeBillingScope;
+  routeOrderId?: string;
+  sorFeeEstimate?: SorFeeEstimate | null;
+  funding?: Record<string, unknown>;
   legs: {
     venue: Venue;
     market: string;
@@ -136,10 +195,14 @@ export interface WalletRoute {
     size: string;
     delivered?: string;
     estCost?: string;
+    estGrossProceeds?: string;
+    estNetProceeds?: string;
     estFee?: string;
     effectiveLimit?: string;
     timeInForce?: string;
     clientOrderId?: string | null;
+    routeOrderId?: string;
+    feeBillingScope?: FeeBillingScope;
   }[];
   notes?: string[];
 }

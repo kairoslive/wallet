@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ApiSettings as Apis } from '../../core/types';
 import { DEFAULT_APIS } from '../../core/wallet/defaults';
+import { STAGING_BUILD } from '../../shared/build';
 import { KAIROS_ENVIRONMENTS, kairosEnvironment } from '../../core/predictions/environments';
 import { api } from '../lib/api';
 import { clearQueries } from '../lib/query';
@@ -145,15 +146,24 @@ export function ApiSettings() {
             </Field>
 
             <h2 className="section" style={{ marginBottom: -6 }}>
-              Prediction markets (Kairos)
+              Kairos markets
             </h2>
             <div className="row">
               <div className="small muted" style={{ flex: 1 }}>
-                Browse and trade prediction markets through Kairos. Trades settle in pUSD on Polygon.
+                {STAGING_BUILD
+                  ? 'Staging · wallet-pilot. Orders and fees can use real funds.'
+                  : 'Browse prediction markets and perpetual futures through Kairos.'}
               </div>
               <Toggle on={f.kairosEnabled} onChange={(v) => set('kairosEnabled', v)} label="Enable prediction markets" />
             </div>
-            <Field label="Environment" hint="Fills in the URLs below. Editing a URL by hand makes it Custom.">
+            <Field
+              label="Environment"
+              hint={
+                STAGING_BUILD
+                  ? 'This build only uses Kairos staging.'
+                  : 'Fills in the URLs below. Editing a URL by hand makes it Custom.'
+              }
+            >
               <div className="segmented" role="radiogroup" aria-label="Kairos environment">
                 {(['staging', 'production', 'custom'] as const).map((e) => (
                   <button
@@ -162,7 +172,7 @@ export function ApiSettings() {
                     role="radio"
                     aria-checked={kairosEnvironment(f) === e}
                     className={kairosEnvironment(f) === e ? 'active' : ''}
-                    disabled={e === 'custom'}
+                    disabled={STAGING_BUILD || e === 'custom'}
                     onClick={() => e !== 'custom' && setF((p) => ({ ...p, ...KAIROS_ENVIRONMENTS[e] }))}
                   >
                     {e === 'staging' ? 'Staging' : e === 'production' ? 'Production' : 'Custom'}
@@ -172,6 +182,7 @@ export function ApiSettings() {
             </Field>
             <Field label="Partner id" htmlFor="kairos-partner" hint="Sent with every wallet API request.">
               <input
+                readOnly={STAGING_BUILD}
                 id="kairos-partner"
                 className="input"
                 value={f.kairosPartnerId}
@@ -180,6 +191,7 @@ export function ApiSettings() {
             </Field>
             <Field label="Wallet API URL" htmlFor="kairos-exec">
               <input
+                readOnly={STAGING_BUILD}
                 id="kairos-exec"
                 className="input"
                 value={f.kairosExecutionUrl}
@@ -188,6 +200,7 @@ export function ApiSettings() {
             </Field>
             <Field label="Data API URL" htmlFor="kairos-data" hint="Market discovery and search.">
               <input
+                readOnly={STAGING_BUILD}
                 id="kairos-data"
                 className="input"
                 value={f.kairosDataUrl}
@@ -196,6 +209,7 @@ export function ApiSettings() {
             </Field>
             <Field label="Orderbook stream" htmlFor="kairos-stream" hint="Live orderbooks over WebSocket (public, read-only).">
               <input
+                readOnly={STAGING_BUILD}
                 id="kairos-stream"
                 className="input"
                 value={f.kairosStreamUrl}
@@ -204,6 +218,7 @@ export function ApiSettings() {
             </Field>
             <Field label="Market data URL" htmlFor="kairos-md" hint="Market details, prices and charts.">
               <input
+                readOnly={STAGING_BUILD}
                 id="kairos-md"
                 className="input"
                 value={f.kairosMarketDataUrl}

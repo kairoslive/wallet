@@ -1,11 +1,12 @@
 import { build as esbuild, context } from 'esbuild';
 import { build as viteBuild } from 'vite';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const dist = resolve(root, 'dist');
+const staging = process.argv.includes('--staging');
+const dist = resolve(root, staging ? 'dist-staging' : 'dist');
 const watch = process.argv.includes('--watch');
 // Shared by the background and UI bundles so the UI can detect a stale service worker after a rebuild.
 const BUILD_ID = Date.now().toString(36);
@@ -14,6 +15,13 @@ rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
 cpSync(resolve(root, 'public'), dist, { recursive: true });
 
+if (staging) {
+  const file = resolve(dist, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  manifest.name = manifest.action.default_title = 'Kairos Wallet • Staging (real funds)';
+  writeFileSync(file, JSON.stringify(manifest, null, 2));
+}
+const flags = { __BUILD_ID__: JSON.stringify(BUILD_ID), __KAIROS_STAGING__: JSON.stringify(staging) };
 const common = {
   bundle: true,
   target: 'chrome114',
@@ -23,7 +31,7 @@ const common = {
     'process.env.NODE_DEBUG': 'false',
     'process.env.NODE_ENV': '"production"',
     global: 'globalThis',
-    __BUILD_ID__: JSON.stringify(BUILD_ID),
+    ...flags,
   },
   logLevel: 'info',
 };
@@ -44,16 +52,17 @@ if (watch) {
   await viteBuild({
     root,
     configFile: resolve(root, 'vite.config.ts'),
-    define: { __BUILD_ID__: JSON.stringify(BUILD_ID) },
-    build: { watch: {}, minify: false },
+    define: flags,
+    build: { copyPublicDir: false, outDir: dist, watch: {}, minify: false },
   });
 } else {
   await Promise.all(entries.map((e) => esbuild({ ...common, ...e })));
   await viteBuild({
     root,
     configFile: resolve(root, 'vite.config.ts'),
-    define: { __BUILD_ID__: JSON.stringify(BUILD_ID) },
+    define: flags,
+    build: { copyPublicDir: false, outDir: dist },
     logLevel: 'warn',
   });
-  console.log('Built extension into dist/');
+  console.log(`Built extension into ${dist}/`);
 }

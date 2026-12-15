@@ -16,6 +16,8 @@ import type {
   Step,
   TradingStatus,
   VenueStatus,
+  WalletRoute,
+  WalletRouteQuoteInput,
 } from './types';
 import { isVenue, marketKey, parseMarketKey, type Venue } from './venues';
 
@@ -442,8 +444,30 @@ function explainReadError(what: string, e: unknown): never {
 }
 
 /** Private reads carry the read-only token from a `login` action. */
-function authHeaders(cfg: KairosConfig, token: string): HeadersInit {
-  return { ...headers(cfg), Authorization: `SIWE ${token}` };
+function authHeaders(cfg: KairosConfig, token: string, json = false): HeadersInit {
+  return { ...headers(cfg, json), Authorization: `SIWE ${token}` };
+}
+
+/**
+ * Dry-run prediction-market route preview (`POST /v3/wallets/{address}/route-quote`).
+ * Returns the planned venue split and any pre-transaction Enterprise SOR fee estimate without persisting an order.
+ */
+export async function previewRoute(
+  cfg: KairosConfig,
+  wallet: string,
+  token: string,
+  input: WalletRouteQuoteInput,
+  fetchFn?: Fetch,
+): Promise<WalletRoute> {
+  return getJson<WalletRoute>(
+    joinUrl(cfg.executionUrl, `v3/wallets/${encodeURIComponent(wallet)}/route-quote`),
+    {
+      method: 'POST',
+      headers: authHeaders(cfg, token, true),
+      body: JSON.stringify(input),
+    },
+    fetchFn,
+  ).catch((e) => explainReadError('this route quote', e));
 }
 
 export async function getCombos(cfg: KairosConfig, wallet: string, token: string, fetchFn?: Fetch): Promise<ComboPosition[]> {

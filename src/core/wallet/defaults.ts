@@ -1,3 +1,4 @@
+import { STAGING_BUILD } from '../../shared/build';
 import { DEFAULT_NETWORKS } from '../networks';
 import { KAIROS_ENVIRONMENTS } from '../predictions/environments';
 import type { ApiSettings, Settings } from '../types';
@@ -10,7 +11,7 @@ export const DEFAULT_APIS: ApiSettings = {
   pricesUrl: 'https://coins.llama.fi',
   // Production by default; staging is under Settings → Swap & data providers → Environment.
   kairosEnabled: true,
-  ...KAIROS_ENVIRONMENTS.production,
+  ...KAIROS_ENVIRONMENTS[STAGING_BUILD ? 'staging' : 'production'],
   kairosPartnerId: 'wallet-pilot',
   hallidayUrl: 'https://v2.prod.halliday.xyz',
   // Publishable key (pk_), intended for client-side use.

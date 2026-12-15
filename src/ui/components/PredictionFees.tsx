@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { formatAmount, formatUnits, shortAddress } from '../../core/format';
 import {
+  FINAL_SETTLEMENT,
   FEE_RAILS,
   MAX_FEE_DEBT_USD,
+  feeRailOf,
   feeStanding,
   feeUsd,
+  isDirectUnifiedFeeRail,
+  isFeeVenue,
+  type DirectUnifiedFeeRail,
   type EstimatedFee,
   type FeeBlock,
   type FeeSettlement,
+  type FeeSummary,
+  type FeeTarget,
   type FeeVenue,
   type VenueFees,
 } from '../../core/predictions/fees';
+import type { SorFeeEstimate } from '../../core/predictions/types';
 import {
   AUTO_PAY_MAX_USD,
   IDLE,
@@ -36,12 +44,16 @@ import { Button, Spinner } from './ui';
 import { Icon } from './Icon';
 import { openTab } from './tx';
 
-/** Positions header: what's owed, and the way to the Fees screen. */
+/** Positions header: what's owed (legacy per-venue + unified Enterprise SOR), and the way to the Fees screen. */
 export function PredictionFees({ accountId }: { accountId: string }) {
   const { data } = useFees(accountId);
   const owing = (data?.venues ?? []).filter((v) => BigInt(v.owedRaw) > 0n);
-  const urgent = owing.some((v) => feeStanding(v).overThreshold);
-  const total = owing.reduce((sum, v) => sum + Number(formatUnits(v.owedRaw, v.decimals)), 0);
+  const unifiedOwed = data?.unifiedOwedMicroUsd ? BigInt(data.unifiedOwedMicroUsd) : 0n;
+  const urgent = owing.some((v) => feeStanding(v).overThreshold) || unifiedOwed > 0n;
+  const total =
+    owing.reduce((sum, v) => sum + Number(formatUnits(v.owedRaw, v.decimals)), 0) +
+    (unifiedOwed > 0n ? Number(formatUnits(unifiedOwed, 6)) : 0);
+  const hasDebt = owing.length > 0 || unifiedOwed > 0n;
   return (
     <button
       className={`mini-btn ${urgent ? 'warn' : ''}`}
@@ -49,7 +61,7 @@ export function PredictionFees({ accountId }: { accountId: string }) {
       data-testid="fees-open"
       title="Trading fees owed"
     >
-      Fees{owing.length ? ` · $${total.toFixed(2)}` : ''}
+      Fees{hasDebt ? ` · $${total.toFixed(2)}` : ''}
     </button>
   );
 }
@@ -57,23 +69,23 @@ export function PredictionFees({ accountId }: { accountId: string }) {
 // ------------------------------------------------------------------ paying a settlement
 
 export { AUTO_PAY_MAX_USD };
-/** After paying (or trying to) on its own, the next refusal for the same venue waits for the user. */
+/** After paying (or trying to) on its own, the next refusal for the same venue or rail waits for the user. */
 const AUTO_SETTLE_COOLDOWN_MS = 10 * 60_000;
 const autoSettledAt = new Map<string, number>();
-const autoKey = (accountId: string, venue: FeeVenue) => `${accountId}|${venue}`;
+const autoKey = (accountId: string, target: FeeTarget | 'unified') => `${accountId}|${target}`;
 
-/** Whether a refused buy may settle on its own now: once per venue every ten minutes, so it can't loop. */
-export function autoSettleAllowed(accountId: string, venue: FeeVenue): boolean {
-  return Date.now() - (autoSettledAt.get(autoKey(accountId, venue)) ?? 0) > AUTO_SETTLE_COOLDOWN_MS;
+/** Whether a refused buy may settle on its own now: once per venue/unified ledger every ten minutes, so it can't loop. */
+export function autoSettleAllowed(accountId: string, target: FeeTarget | 'unified'): boolean {
+  return Date.now() - (autoSettledAt.get(autoKey(accountId, target)) ?? 0) > AUTO_SETTLE_COOLDOWN_MS;
 }
 
-export function markAutoSettled(accountId: string, venue: FeeVenue) {
-  autoSettledAt.set(autoKey(accountId, venue), Date.now());
+export function markAutoSettled(accountId: string, target: FeeTarget | 'unified') {
+  autoSettledAt.set(autoKey(accountId, target), Date.now());
 }
 
 /** Why a payment that could go through on its own waits for the user, if it does. */
-function waitsForUser(review: FeeReview, venue: FeeVenue, limitRaw: string | undefined): string | undefined {
-  const rail = FEE_RAILS[venue];
+function waitsForUser(review: FeeReview, target: FeeTarget, limitRaw: string | undefined): string | undefined {
+  const rail = feeRailOf(target);
   const amount = BigInt(review.settlement.amountRaw);
   if (limitRaw === undefined) return 'manual';
   if (review.treasuryChanged) return 'Kairos names a different fee address than your last payment. Check it, then pay.';
@@ -87,14 +99,14 @@ function waitsForUser(review: FeeReview, venue: FeeVenue, limitRaw: string | und
 }
 
 /**
- * Drives one venue's fee payment: open, pay, then follow it until it's final. With `autoPayUpToRaw`
- * it pays on its own, as a second transaction the user doesn't approve, when nothing needs them, the
- * payment is at most that amount (taken when the payment starts) and at most $100, and it pays the
- * treasury this environment last paid. Anything else waits for an explicit Pay.
+ * Drives one venue or unified rail's fee payment: open, pay, then follow it until it's final. With
+ * `autoPayUpToRaw` it pays on its own, as a second transaction the user doesn't approve, when nothing
+ * needs them, the payment is at most that amount (taken when the payment starts) and at most $100,
+ * and it pays the treasury this environment last paid. Anything else waits for an explicit Pay.
  */
 export function useSettlement(
   accountId: string,
-  venue: FeeVenue,
+  target: FeeTarget,
   opts: {
     resume?: FeeSettlement;
     onConfirmed?: (settlement: FeeSettlement) => void;
@@ -134,13 +146,13 @@ export function useSettlement(
     setLimitRaw(autoLimit.current);
     dispatch({ type: 'open' });
     try {
-      dispatch({ type: 'opened', result: await api.predictionFeeOpen(accountId, venue) });
+      dispatch({ type: 'opened', result: await api.predictionFeeOpen(accountId, target) });
     } catch (e) {
       dispatch({ type: 'error', message: (e as Error).message });
     } finally {
       inflight.current = false;
     }
-  }, [accountId, venue]);
+  }, [accountId, target]);
 
   const approve = useCallback(async () => {
     const s = current.current;
@@ -151,7 +163,7 @@ export function useSettlement(
     try {
       const paid = await api.predictionFeePay(accountId, {
         id: settlement.id,
-        venue,
+        ...(isFeeVenue(target) ? { venue: target } : { rail: target }),
         amountRaw: settlement.amountRaw,
         treasury: settlement.treasury,
         gasMaxWei,
@@ -162,16 +174,16 @@ export function useSettlement(
     } finally {
       inflight.current = false;
     }
-  }, [accountId, venue]);
+  }, [accountId, target]);
 
   useEffect(() => {
     if (state.phase !== 'review') return;
     const { settlement } = state.review;
-    if (autoPaid.current === settlement.id || reviewProblem(state.review, venue)) return;
-    if (waitsForUser(state.review, venue, limitRaw)) return;
+    if (autoPaid.current === settlement.id || reviewProblem(state.review, target)) return;
+    if (waitsForUser(state.review, target, limitRaw)) return;
     autoPaid.current = settlement.id;
     void approve();
-  }, [state, venue, approve, limitRaw]);
+  }, [state, target, approve, limitRaw]);
 
   // Reading a settlement is what moves it forward: poll while it confirms. A failed read leaves the
   // payment as it was, so it reads again, more slowly, and says so after a few.
@@ -219,7 +231,7 @@ export function useSettlement(
   }, [accountId, state]);
 
   const waiting =
-    state.phase === 'review' && !reviewProblem(state.review, venue) ? waitsForUser(state.review, venue, limitRaw) : undefined;
+    state.phase === 'review' && !reviewProblem(state.review, target) ? waitsForUser(state.review, target, limitRaw) : undefined;
   return { state, open, approve, waiting, pollError: polling(state) ? pollError : undefined };
 }
 
@@ -256,19 +268,19 @@ const sameAddr = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b
 function ReviewRows({
   settlement: s,
   review,
-  venue,
+  target,
   wallet,
 }: {
   settlement: FeeSettlement;
   review?: FeeReview;
-  venue: FeeVenue;
+  target: FeeTarget;
   wallet?: string;
 }) {
-  const rail = FEE_RAILS[venue];
+  const rail = feeRailOf(target);
   const fromSelf = sameAddr(s.holdingWallet, wallet);
   const waiting = s.status === 'awaiting_signature';
   const minutes = waiting && s.expiresAt ? Math.max(0, Math.round((Date.parse(s.expiresAt) - Date.now()) / 60_000)) : undefined;
-  const gasless = venue === 'polymarket' && !fromSelf;
+  const gasless = (target === 'polymarket' || target === 'polygon:pusd') && !fromSelf;
   return (
     <div className="panel" data-testid="settle-review">
       <div className="kv">
@@ -316,13 +328,14 @@ function ReviewRows({
 }
 
 /**
- * One venue's payment, start to finish. `autoOpen` starts it at once; `autoPayUpToRaw` lets it pay
- * without a click (see {@link useSettlement}). `compact` is the one-line form a buy shows while the
- * wallet pays its fees first.
+ * One venue or unified rail's payment, start to finish. `autoOpen` starts it at once; `autoPayUpToRaw`
+ * lets it pay without a click (see {@link useSettlement}). `compact` is the one-line form a buy shows
+ * while the wallet pays its fees first.
  */
 export function SettlePanel({
   accountId,
   venue,
+  rail: unifiedRail,
   resume,
   autoOpen,
   autoPayUpToRaw,
@@ -333,7 +346,8 @@ export function SettlePanel({
   confirmedNote,
 }: {
   accountId: string;
-  venue: FeeVenue;
+  venue?: FeeVenue;
+  rail?: DirectUnifiedFeeRail;
   resume?: FeeSettlement;
   autoOpen?: boolean;
   autoPayUpToRaw?: string;
@@ -344,14 +358,15 @@ export function SettlePanel({
   onClose?: () => void;
   confirmedNote?: string;
 }) {
+  const target: FeeTarget = unifiedRail ?? venue ?? 'polymarket';
   const { account, state: wallet } = useWallet();
-  const { state, open, approve, waiting, pollError } = useSettlement(accountId, venue, {
+  const { state, open, approve, waiting, pollError } = useSettlement(accountId, target, {
     resume,
     onConfirmed,
     onNothing,
     autoPayUpToRaw,
   });
-  const rail = FEE_RAILS[venue];
+  const rail = feeRailOf(target);
   const started = useRef(false);
   useEffect(() => {
     if (autoOpen && !resume && !started.current) {
@@ -365,7 +380,7 @@ export function SettlePanel({
   const settlement = currentSettlement(state);
   const hash = settlement?.transactionHash ?? undefined;
   const review = state.phase === 'review' || state.phase === 'paying' ? state.review : undefined;
-  const problem = state.phase === 'review' ? reviewProblem(state.review, venue) : undefined;
+  const problem = state.phase === 'review' ? reviewProblem(state.review, target) : undefined;
   // Paid on its own unless something needs the user: then the review says what, and waits.
   const needsUser = state.phase === 'review' && !problem && !!waiting;
   const amount = settlement ? feeUsd(settlement.amountRaw, rail.decimals) : undefined;
@@ -393,7 +408,7 @@ export function SettlePanel({
         <span>{label}</span>
       </div>
       {settlement && (!compact || needsUser) && state.phase !== 'nothing' && (
-        <ReviewRows settlement={settlement} review={review} venue={venue} wallet={account?.evmAddress} />
+        <ReviewRows settlement={settlement} review={review} target={target} wallet={account?.evmAddress} />
       )}
       {problem && <div className="notice">{problem}</div>}
       {needsUser && (
@@ -412,9 +427,9 @@ export function SettlePanel({
       )}
       {!compact && (state.phase === 'submitted' || state.phase === 'confirming') && (
         <div className="small muted">
-          {venue === 'polymarket'
+          {rail.chainId === 137
             ? 'Confirmation waits for a final block on Polygon, usually a few minutes.'
-            : 'Confirmation waits for a final block on BNB Chain, usually seconds.'}{' '}
+            : `Confirmation waits for a final block on ${rail.network}, usually seconds.`}{' '}
           The payment is on its way, so you can leave this screen; it shows here again when you come back.
         </div>
       )}
@@ -464,9 +479,8 @@ export function SettlePanel({
 // ------------------------------------------------------------------ a buy refused for unpaid fees
 
 /**
- * A buy Kairos refused until the venue's fees are settled: the wallet pays them as a second
- * transaction, without a click (up to what Kairos said is owed), waits for it to confirm, then calls
- * `onSettled` once so the screen asks for the buy again.
+ * A buy or transfer Kairos refused until fees are settled: supports both legacy per-venue debt and
+ * unified Enterprise SOR debt. Pays on its own once within cooldown, then calls `onSettled` to retry.
  */
 export function FeeBlockedNotice({
   accountId,
@@ -478,27 +492,90 @@ export function FeeBlockedNotice({
   onSettled: () => void;
 }) {
   const fee: FeeBlock = error.fee ?? {};
-  const venue = fee.venue;
+  const isUnified = !!fee.unified;
+  const feesQuery = useFees(isUnified ? accountId : undefined);
+  const directRails = (feesQuery.data?.availableRails ?? []).filter(isDirectUnifiedFeeRail);
+  const rails: DirectUnifiedFeeRail[] = directRails;
+  const settlement = feesQuery.data?.unifiedSettlement;
+  const openUnifiedRail = settlement && !FINAL_SETTLEMENT.has(settlement.status) ? settlement.rail : undefined;
+  const [selectedRail, setSelectedRail] = useState<DirectUnifiedFeeRail>(
+    isDirectUnifiedFeeRail(openUnifiedRail) ? openUnifiedRail : rails[0],
+  );
+  const effectiveRail: DirectUnifiedFeeRail = isDirectUnifiedFeeRail(openUnifiedRail)
+    ? openUnifiedRail
+    : rails.includes(selectedRail)
+      ? selectedRail
+      : rails[0];
+  const venue = isUnified ? undefined : fee.venue;
   const rail = venue ? FEE_RAILS[venue] : undefined;
-  const owed = rail && fee.owedRaw ? feeUsd(fee.owedRaw, rail.decimals) : undefined;
-  const limit = rail && fee.thresholdRaw ? feeUsd(fee.thresholdRaw, rail.decimals) : undefined;
-  const backstop =
-    rail && fee.thresholdRaw && BigInt(fee.thresholdRaw) >= BigInt(MAX_FEE_DEBT_USD) * 10n ** BigInt(rail.decimals);
-  // On its own once per venue in ten minutes: a buy refused again right after waits for the user.
-  const [auto] = useState(() => !!venue && autoSettleAllowed(accountId, venue));
+  const owed = isUnified
+    ? fee.unifiedOwedMicroUsd
+      ? feeUsd(fee.unifiedOwedMicroUsd, 6)
+      : undefined
+    : rail && fee.owedRaw
+      ? feeUsd(fee.owedRaw, rail.decimals)
+      : undefined;
+  const limit = isUnified
+    ? fee.thresholdMicroUsd
+      ? feeUsd(fee.thresholdMicroUsd, 6)
+      : undefined
+    : rail && fee.thresholdRaw
+      ? feeUsd(fee.thresholdRaw, rail.decimals)
+      : undefined;
+  const backstop = isUnified
+    ? !!fee.thresholdMicroUsd && BigInt(fee.thresholdMicroUsd) >= BigInt(MAX_FEE_DEBT_USD) * 1_000_000n
+    : !!rail && !!fee.thresholdRaw && BigInt(fee.thresholdRaw) >= BigInt(MAX_FEE_DEBT_USD) * 10n ** BigInt(rail.decimals);
+  // Only legacy venue payments may run automatically.
+  const cooldownKey = venue;
+  const [eligible] = useState(() => !!cooldownKey && autoSettleAllowed(accountId, cooldownKey));
+  const auto = !!cooldownKey && eligible;
   useEffect(() => {
-    if (auto && venue) markAutoSettled(accountId, venue);
-  }, [auto, accountId, venue]);
+    if (auto && cooldownKey) markAutoSettled(accountId, cooldownKey);
+  }, [auto, accountId, cooldownKey]);
   return (
     <div className="fee-blocked stack" style={{ gap: 8 }} data-testid="fee-blocked" data-auto={auto}>
       <div className="small muted">
-        You owe {owed ?? 'unpaid'} in trading fees
-        {limit ? (backstop ? `, the most buys allow (${limit})` : `, past the ${limit} limit for buys`) : ''}
-        {auto
-          ? ', so the wallet pays them first, as a separate payment from your order.'
-          : '. Kairos still refuses this buy after the last payment: pay what’s owed now, then the buy is asked for again.'}
+        You owe {owed ?? 'unpaid'} in {isUnified ? 'SOR trading fees' : 'trading fees'}
+        {limit ? (backstop ? `, the most trading allows (${limit})` : `, past the ${limit} limit`) : ''}
+        {isUnified
+          ? '. Review and settle the balance before requesting another quote.'
+          : auto
+            ? ', so the wallet pays them first, as a separate payment from your order.'
+            : '. Kairos still refuses this trade after the last payment: pay what’s owed now, then it will be asked for again.'}
       </div>
-      {venue ? (
+      {isUnified && !effectiveRail ? (
+        <div className="notice">Waiting for an available payment network.</div>
+      ) : isUnified ? (
+        <>
+          {rails.length > 1 && !openUnifiedRail && (
+            <label className="row small muted" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <span>Pay with</span>
+              <select
+                className="select"
+                value={effectiveRail}
+                onChange={(e) => setSelectedRail(e.target.value as DirectUnifiedFeeRail)}
+                aria-label="Settlement rail"
+                data-testid="unified-fee-rail"
+              >
+                {rails.map((r) => (
+                  <option key={r} value={r}>
+                    {feeRailOf(r).network} ({feeRailOf(r).currency})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <SettlePanel
+            key={effectiveRail}
+            accountId={accountId}
+            rail={effectiveRail}
+            compact
+            onConfirmed={() => onSettled()}
+            onNothing={() => onSettled()}
+            confirmedNote="Getting your quote again…"
+          />
+        </>
+      ) : venue ? (
         <SettlePanel
           accountId={accountId}
           venue={venue}
@@ -520,6 +597,12 @@ export function FeeBlockedNotice({
 
 // ------------------------------------------------------------------ before signing an order
 
+function formatExactUsd(v: string): string {
+  const [whole, frac = ''] = v.split('.');
+  const digits = frac.replace(/0+$/, '');
+  return `$${Number(whole).toLocaleString('en-US')}.${digits.length < 2 ? digits.padEnd(2, '0') : digits}`;
+}
+
 /** The Kairos and partner fee an order is quoted at, shown before it's signed. */
 export function EstimatedFeeRows({ fee, setupFirst, venue }: { fee?: EstimatedFee; setupFirst?: boolean; venue?: Venue }) {
   if (!fee) {
@@ -536,31 +619,168 @@ export function EstimatedFeeRows({ fee, setupFirst, venue }: { fee?: EstimatedFe
       </div>
     );
   }
-  // Exact to the collateral's unit, so a sub-cent fee never rounds into another amount.
-  const usd = (v: string) => {
-    const [whole, frac = ''] = v.split('.');
-    const digits = frac.replace(/0+$/, '');
-    return `$${Number(whole).toLocaleString('en-US')}.${digits.length < 2 ? digits.padEnd(2, '0') : digits}`;
-  };
   return (
     <div data-testid="estimated-fee">
       <div className="kv">
         <span>Kairos fee</span>
-        <span className="num">{usd(fee.kairosFee)}</span>
+        <span className="num">{formatExactUsd(fee.kairosFee)}</span>
       </div>
       <div className="kv">
         <span>Partner fee</span>
-        <span className="num">{usd(fee.partnerFee)}</span>
+        <span className="num">{formatExactUsd(fee.partnerFee)}</span>
       </div>
       <div className="kv">
         <span>Fees added to your balance</span>
         <span className="num" data-testid="estimated-fee-total">
-          {usd(fee.totalFee)}
+          {formatExactUsd(fee.totalFee)}
         </span>
       </div>
       <div className="small muted">
         Charged on fills and paid right after, as a separate payment
         {fee.maxFeeBps !== undefined ? `; never more than ${(fee.maxFeeBps / 100).toFixed(2)}% of what fills` : ''}.
+      </div>
+    </div>
+  );
+}
+
+const BENCHMARK_LABEL: Record<SorFeeEstimate['benchmarkKind'], string> = {
+  second_best_venue: '2nd-best venue',
+  reference_venue: 'Reference venue',
+  best_single_venue: 'Best single venue',
+};
+
+/** Pre-transaction Enterprise SOR fee & savings estimate shown on routed orders before signing. */
+export function SorFeeEstimateRows({ estimate }: { estimate: SorFeeEstimate }) {
+  const shadow = estimate.billingMode === 'sor_shadow';
+  const benchPrice =
+    estimate.estimatedBenchmarkPrice !== null ? `${(Number(estimate.estimatedBenchmarkPrice) * 100).toFixed(2)}¢` : undefined;
+  return (
+    <div data-testid="sor-fee-estimate">
+      {estimate.benchmarkVenue && (
+        <div className="kv">
+          <span>Benchmark ({BENCHMARK_LABEL[estimate.benchmarkKind]})</span>
+          <span className="num" data-testid="sor-benchmark">
+            {estimate.benchmarkVenue}
+            {benchPrice ? ` @ ${benchPrice}` : ''}
+          </span>
+        </div>
+      )}
+      <div className="kv">
+        <span>Est. routing savings</span>
+        <span className="num" data-testid="sor-savings">
+          {estimate.isFullClose
+            ? '$0.00 (full close)'
+            : `${formatExactUsd(estimate.estimatedSavingsUsd)} (${estimate.estimatedSavingsBps} bps)`}
+        </span>
+      </div>
+      <div className="kv">
+        <span>Kairos SOR fee (est.)</span>
+        <span className="num" data-testid="sor-kairos-fee">
+          {formatExactUsd(estimate.estimatedKairosFeeUsd)}
+        </span>
+      </div>
+      <div className="kv">
+        <span>Partner savings share (est.)</span>
+        <span className="num" data-testid="sor-partner-fee">
+          {formatExactUsd(estimate.estimatedPartnerFeeUsd)}
+        </span>
+      </div>
+      <div className="kv">
+        <span>Total SOR fee (est.)</span>
+        <span className="num" data-testid="sor-fee-total">
+          {formatExactUsd(estimate.estimatedTotalFeeUsd)}
+        </span>
+      </div>
+      <div className="small muted">
+        {shadow
+          ? 'Shadow mode: preview only; standard per-venue fees apply.'
+          : `Billed once post-execution on actual fills${
+              estimate.uncapped
+                ? ' (savings share is uncapped)'
+                : estimate.maxFeeUsd
+                  ? ` (capped at ${formatExactUsd(estimate.maxFeeUsd)})`
+                  : ''
+            }; per-leg fees are suppressed.`}
+      </div>
+    </div>
+  );
+}
+
+/** Unified Enterprise SOR fee ledger card on the Fees screen, with multi-rail EVM settlement. */
+export function UnifiedFeeCard({ accountId, summary }: { accountId: string; summary: FeeSummary }) {
+  const owedMicro = summary.unifiedOwedMicroUsd ? BigInt(summary.unifiedOwedMicroUsd) : 0n;
+  const open =
+    summary.unifiedSettlement && !FINAL_SETTLEMENT.has(summary.unifiedSettlement.status) ? summary.unifiedSettlement : undefined;
+  const directRails = (summary.availableRails ?? []).filter(isDirectUnifiedFeeRail);
+  const rails: DirectUnifiedFeeRail[] = directRails;
+  const openRail = open?.rail && isDirectUnifiedFeeRail(open.rail) ? open.rail : undefined;
+  const [selectedRail, setSelectedRail] = useState<DirectUnifiedFeeRail>(openRail ?? rails[0]);
+  const rail: DirectUnifiedFeeRail = openRail ?? (rails.includes(selectedRail) ? selectedRail : rails[0]);
+  const railInfo = rail && feeRailOf(rail);
+  const [paying, setPaying] = useState<boolean>(!!open && open.status === 'submitted');
+
+  const submitted = open?.status === 'submitted';
+  useEffect(() => {
+    if (submitted) setPaying(true);
+  }, [submitted]);
+  if (!rail) return <div className="notice">No direct payment network is available for SOR fees.</div>;
+  return (
+    <div className="position-card fee-card" data-testid="fee-unified-sor">
+      <div className="stack" style={{ gap: 8, padding: 12 }}>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <strong>Enterprise SOR fees (unified)</strong>
+          <span className="small muted">Multi-rail USD</span>
+        </div>
+        <div className="row fee-owed" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+          <span className="small muted">{owedMicro < 0n ? 'Credit' : 'Owed'}</span>
+          <span className="num" data-testid="fee-unified-owed">
+            <strong>{feeUsd(owedMicro < 0n ? -owedMicro : owedMicro, 6)}</strong>
+          </span>
+        </div>
+        <div className="small muted">
+          Route-level Kairos and partner savings-share fees accrue on one USD balance and can be settled on any enabled network.
+        </div>
+        {!paying && rails.length > 0 && (
+          <label className="row small muted" style={{ justifyContent: 'space-between', gap: 8 }}>
+            <span>Settlement rail</span>
+            <select
+              className="select"
+              value={rail}
+              disabled={!!openRail}
+              onChange={(e) => setSelectedRail(e.target.value as DirectUnifiedFeeRail)}
+              aria-label="Unified settlement rail"
+              data-testid="unified-rail-select"
+            >
+              {rails.map((r) => (
+                <option key={r} value={r}>
+                  {feeRailOf(r).network} ({feeRailOf(r).currency})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {open && !paying && (
+          <div className="small muted" data-testid="fee-unified-open">
+            Open payment ({open.rail ?? rail}): {SETTLEMENT_LABEL[open.status]}
+            {open.failure ? ` (${open.failure})` : ''}
+          </div>
+        )}
+        {paying ? (
+          <SettlePanel
+            key={rail}
+            accountId={accountId}
+            rail={rail}
+            resume={open?.status === 'submitted' ? open : undefined}
+            autoOpen
+            onClose={() => setPaying(false)}
+          />
+        ) : (
+          (owedMicro > 0n || open) && (
+            <Button block onClick={() => setPaying(true)} data-testid="settle-unified">
+              {open?.status === 'awaiting_signature' ? 'Continue payment' : `Settle on ${railInfo.network}`}
+            </Button>
+          )
+        )}
       </div>
     </div>
   );
@@ -664,4 +884,5 @@ const SETTLEMENT_LABEL: Record<FeeSettlement['status'], string> = {
   confirmed: 'confirmed',
   failed: 'failed',
   expired: 'expired',
+  refunded: 'refunded to wallet',
 };

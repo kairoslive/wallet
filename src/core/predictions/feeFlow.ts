@@ -1,5 +1,5 @@
 import { formatAmount } from '../format';
-import { FEE_RAILS, feeUsd, type FeeSettlement, type FeeVenue } from './fees';
+import { feeRailOf, feeUsd, type FeeSettlement, type FeeTarget } from './fees';
 
 /**
  * Paying a fee settlement, as the screen walks through it: open a settlement, show it for approval,
@@ -27,10 +27,10 @@ export interface FeeReview {
 export const AUTO_PAY_MAX_USD = 100;
 
 /** What stops a payment from going through, in words; nothing when it can go. */
-export function reviewProblem(review: FeeReview, venue: FeeVenue): string | undefined {
+export function reviewProblem(review: FeeReview, target: FeeTarget): string | undefined {
   // Already signed, maybe already on chain: resending it needs no balance now.
   if (review.resuming) return undefined;
-  const rail = FEE_RAILS[venue];
+  const rail = feeRailOf(target);
   const s = review.settlement;
   if (review.balanceRaw !== undefined && BigInt(review.balanceRaw) < BigInt(s.amountRaw)) {
     const missing = BigInt(s.amountRaw) - BigInt(review.balanceRaw);
@@ -49,11 +49,11 @@ export function reviewProblem(review: FeeReview, venue: FeeVenue): string | unde
  * Why a payment nobody is looking at (the one sent right after a trade) waits for the user instead:
  * it can't go through, it pays another treasury than the last payment did, or it is over $100.
  */
-export function autoPayBlocker(review: FeeReview, venue: FeeVenue): string | undefined {
-  const problem = reviewProblem(review, venue);
+export function autoPayBlocker(review: FeeReview, target: FeeTarget): string | undefined {
+  const problem = reviewProblem(review, target);
   if (problem) return problem;
   if (review.treasuryChanged) return 'Kairos names a different fee address than your last payment. Check it, then pay.';
-  if (BigInt(review.settlement.amountRaw) > BigInt(AUTO_PAY_MAX_USD) * 10n ** BigInt(FEE_RAILS[venue].decimals)) {
+  if (BigInt(review.settlement.amountRaw) > BigInt(AUTO_PAY_MAX_USD) * 10n ** BigInt(feeRailOf(target).decimals)) {
     return `Fee payments over $${AUTO_PAY_MAX_USD} wait for you. Check it, then pay.`;
   }
   return undefined;
@@ -114,6 +114,12 @@ function follow(settlement: FeeSettlement, justPaid: boolean): SettleState {
       return { phase: 'confirmed', settlement };
     case 'failed':
       return { phase: 'failed', settlement, message: settlement.failure || 'The payment did not go through.' };
+    case 'refunded':
+      return {
+        phase: 'failed',
+        settlement,
+        message: settlement.failure || 'The bridge refunded this payment to your wallet. Open a new payment to try again.',
+      };
     case 'expired':
       return {
         phase: 'expired',

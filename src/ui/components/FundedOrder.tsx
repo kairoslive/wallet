@@ -134,7 +134,8 @@ function FundedOrderSheet({
         {!plan ? (
           <>
             <div className="small muted">
-              Fund any shortfall from your wallet’s USDC, then place a limit order on {venue.name}.
+              Fund any shortfall from your wallet’s USDC, then place a limit order on {venue.name}. This single-venue order does
+              not use Smart Routing.
             </div>
             <Field label="Outcome" htmlFor="funded-outcome">
               <select id="funded-outcome" value={token} disabled={busy} onChange={(e) => setToken(e.target.value)}>
