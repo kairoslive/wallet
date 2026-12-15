@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PredictionOrderError } from '../../src/core/predictions/execution';
 import { PerpMarket } from '../../src/ui/pages/PerpMarket';
 import { KAIROS_ENVIRONMENTS } from '../../src/core/predictions/environments';
 
@@ -146,6 +147,21 @@ describe('PerpMarket cross-venue compare & staging Smart Route UI', () => {
     fireEvent.click(screen.getByTestId('perp-route-confirm'));
     await waitFor(() => expect(mocks.api.perpExecuteRoutedBuy).toHaveBeenCalledWith('acct-1', 'prep-1'));
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining('Routed Long BTC via Polymarket Perps'));
+  });
+
+  it('allows another preview after the worker lost its unsigned review', async () => {
+    setupMocks();
+    mocks.api.perpExecuteRoutedBuy.mockRejectedValueOnce(new PredictionOrderError('Review expired', 'PERP_ROUTE_NOT_SUBMITTED'));
+    render(<PerpMarket />);
+    fireEvent.click(await screen.findByTestId('perp-smart-route-toggle'));
+    fireEvent.change(screen.getByLabelText(/Size \(BTC\)/), { target: { value: '0.001' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Smart Route (BTC)' }));
+    fireEvent.click(await screen.findByTestId('perp-route-confirm'));
+    await screen.findByText('Review expired');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Smart Route (BTC)' }));
+    await screen.findByTestId('perp-route-confirm');
+    expect(mocks.api.perpRoutedBuyStatus).not.toHaveBeenCalled();
+    expect(mocks.api.perpExecuteRoutedBuy).toHaveBeenCalledTimes(1);
   });
 
   it('reconciles a lost submission by action ID across popup opens without another buy', async () => {

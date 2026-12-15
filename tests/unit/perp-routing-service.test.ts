@@ -426,6 +426,11 @@ describe('WalletService staging cross-venue perpetual routing', () => {
     expect(recovered).toBe(USER);
   });
 
+  it('identifies a missing review as a local failure without submitting anything', async () => {
+    const service = new WalletService({ store: new MemoryStore() });
+    await expect(service.perpExecuteRoutedBuy('a', 'lost-review')).rejects.toMatchObject({ code: 'PERP_ROUTE_NOT_SUBMITTED' });
+  });
+
   it('verifies Hyperliquid Perps routed buy and refuses tampered instrument/price before returning review', async () => {
     const ok = await setupPerpRouting({ selectedVenue: 'hyperliquid_perps' });
     const prepared = await ok.service.perpPrepareRoutedBuy(ok.accountId, {

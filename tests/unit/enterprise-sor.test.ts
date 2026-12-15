@@ -1065,6 +1065,21 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
     expect(summaryAfter.unifiedOwedMicroUsd).toBe('0');
   });
 
+  it('keeps an exact 7¢ sell limit less a 2% venue fee at 0.0686', async () => {
+    const { service, accountId, requests } = await sorEnv();
+    await service.predictionPrepareRoutedSell(accountId, {
+      marketId: '99',
+      outcome: 'Yes',
+      legs: [{ key: 'predictfun:88', price: 0.07, size: 50 }],
+      shares: 50,
+    });
+    expect(
+      requests.find(
+        (r) => r.url.endsWith('/v3/actions') && (r.body as { action?: { type: string } }).action?.type === 'routedOrder',
+      )?.body,
+    ).toMatchObject({ action: { maxPrice: '0.0686' } });
+  });
+
   it('prepares and executes a multi-venue routed sell (Polymarket + Predict.fun) with Enterprise SOR metadata', async () => {
     const { service, accountId, requests } = await sorEnv();
     const req: RoutedSellRequest = {

@@ -108,6 +108,8 @@ export type PredictionErrorCode =
   | 'POLYMARKET_SIGNER_MISMATCH'
   | 'POLYMARKET_SETUP_REQUIRED'
   | 'ORDER_OUTCOME_UNKNOWN'
+  /** The wallet failed locally before it could submit a routed perpetual order. */
+  | 'PERP_ROUTE_NOT_SUBMITTED'
   /** A buy refused until the wallet settles its trading fees; `fee` says what's owed. */
   | 'FEE_SETTLEMENT_REQUIRED'
   /** The fee terms the user saw can't be honoured: nothing was placed. Quote again and ask again. */

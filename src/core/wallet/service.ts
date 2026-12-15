@@ -3873,7 +3873,8 @@ export class WalletService {
     // The ticket supplies gross venue limits. Kairos applies the sell floor after venue fees.
     const netFloor = req.minPrice ?? Math.min(...legs.map((l) => l.price - feePerShare(l.market.fee, l.price)));
     if (!(netFloor >= 0 && netFloor <= 1)) throw new Error('Invalid net sell floor');
-    const minFloor = Math.ceil(netFloor * 1_000_000) / 1_000_000;
+    // Remove binary noise at exact millionths (e.g. 7¢ less 2% scales to 68600.00000000001).
+    const minFloor = Math.ceil(netFloor * 1_000_000 - 1e-9) / 1_000_000;
     const sharesCap = req.shares;
     const ctx: RouteContext = {
       side: 'sell',
@@ -4606,23 +4607,23 @@ export class WalletService {
 
   /** Signs and submits a previously reviewed staging perpetual route (`POST /v3/actions/{id}`). */
   async perpExecuteRoutedBuy(accountId: string, id: string): Promise<PerpOrderResult> {
-    const pending = this.pendingPerpRoutes.get(id);
-    if (!pending || pending.accountId !== accountId || pending.expiresAtMs <= Date.now()) {
-      throw new Error('Refresh the expired perpetual route before placing it.');
-    }
-    this.pendingPerpRoutes.delete(id);
-    const cfg = await this.kairosConfig();
-    if (
-      cfg.executionUrl !== pending.executionUrl ||
-      pending.verifyCtx.partnerId !== cfg.partnerId ||
-      !perpRouteEnabled(cfg.executionUrl)
-    ) {
-      throw new Error('The Kairos environment changed. Review a new perpetual route.');
-    }
-    const acct = await this.predictionAccount(accountId);
-    const pk = this.evmKey(acct);
     let signed = false;
+    const pending = this.pendingPerpRoutes.get(id);
     try {
+      if (!pending || pending.accountId !== accountId || pending.expiresAtMs <= Date.now()) {
+        throw new Error('Refresh the expired perpetual route before placing it.');
+      }
+      this.pendingPerpRoutes.delete(id);
+      const cfg = await this.kairosConfig();
+      if (
+        cfg.executionUrl !== pending.executionUrl ||
+        pending.verifyCtx.partnerId !== cfg.partnerId ||
+        !perpRouteEnabled(cfg.executionUrl)
+      ) {
+        throw new Error('The Kairos environment changed. Review a new perpetual route.');
+      }
+      const acct = await this.predictionAccount(accountId);
+      const pk = this.evmKey(acct);
       return await kairos.runAction<PerpOrderResult>(
         cfg,
         acct.evmAddress,
@@ -4642,19 +4643,24 @@ export class WalletService {
               throw new UnsafeSigningRequestError('routed perpetual buy only signs one order');
             }
             const td = verifyPerpRoutedStep(step as unknown as PerpRouteActionStep, pending.verifyCtx);
+            const signature = await evm.signTypedData(pk, {
+              domain: td.domain,
+              types: td.types,
+              primaryType: td.primaryType,
+              message: td.message,
+            } as never);
             signed = true;
-            return {
-              signature: await evm.signTypedData(pk, {
-                domain: td.domain,
-                types: td.types,
-                primaryType: td.primaryType,
-                message: td.message,
-              } as never),
-            };
+            return { signature };
           },
         },
       );
     } catch (e) {
+      if (!signed || !pending) {
+        throw new PredictionOrderError(
+          e instanceof Error ? e.message : 'Review a fresh perpetual route.',
+          'PERP_ROUTE_NOT_SUBMITTED',
+        );
+      }
       const block = feeBlockOf(e);
       if (block) throw await this.feeBlocked(accountId, undefined, block);
       throw perpError(e, pending.step.selectedVenue);

@@ -380,6 +380,9 @@ export function PerpMarket() {
       if (err instanceof PredictionOrderError && err.code === 'FEE_SETTLEMENT_REQUIRED') {
         localStorage.removeItem(pendingKey);
         setFeeBlock(err);
+      } else if (err instanceof PredictionOrderError && err.code === 'PERP_ROUTE_NOT_SUBMITTED') {
+        localStorage.removeItem(pendingKey);
+        setSubmitError(err.message);
       } else {
         await checkRoute(pendingKey, routeReview.actionId);
       }
