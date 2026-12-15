@@ -12,9 +12,10 @@ import {
   type RouteExecution,
   type RouteLegResult,
   type RoutedBuyRequest,
+  type RoutedSellRequest,
 } from '../../core/predictions/execution';
 import { addFees, type EstimatedFee } from '../../core/predictions/fees';
-import { EstimatedFeeRows, FeeBlockedNotice } from '../components/PredictionFees';
+import { EstimatedFeeRows, FeeBlockedNotice, SorFeeEstimateRows } from '../components/PredictionFees';
 import type { MarketDetail, ResolutionEvent, TimeInForce, TradingStatus } from '../../core/predictions/types';
 import { VENUE_INFO, type Venue } from '../../core/predictions/venues';
 import { describeResolution } from '../../core/predictions/resolution';
@@ -980,7 +981,34 @@ function TradePanel({
           onPolymarketSetup={openPolymarketSetup}
         />
       )}
-      {confirming && account && (side === 'sell' || kind === 'limit') && (
+      {confirming && account && side === 'sell' && kind === 'market' && linked && sellLegs && sellLegs.length > 0 && (
+        <RoutedSellSheet
+          accountId={account.id}
+          market={market}
+          tone={toneOf(market, outcome)}
+          outcome={outcome}
+          orders={sellLegs.map((l) => ({
+            key: l.v.key,
+            venue: l.v.venue,
+            outcome: l.v.outcome,
+            side: 'sell' as const,
+            price: l.limit,
+            size: l.shares,
+            timeInForce: 'FAK' as TimeInForce,
+            avg: l.avg,
+          }))}
+          setupVenues={[
+            ...new Set(
+              sellLegs.map((l) => l.v.venue).filter((v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup'),
+            ),
+          ]}
+          notices={notices.filter((n) => n.level === 'danger')}
+          onClose={() => setConfirming(false)}
+          onDone={() => setAmount('')}
+          onPolymarketSetup={openPolymarketSetup}
+        />
+      )}
+      {confirming && account && ((side === 'sell' && (kind === 'limit' || !linked)) || (side === 'buy' && kind === 'limit')) && (
         <OrderSheet
           accountId={account.id}
           market={market}
@@ -1108,7 +1136,7 @@ function RouteSheet({
     outcome,
     legs: legs.map((l) => ({ key: l.key, price: l.limitPrice, size: l.shares })),
     maxPrice: bounds.maxPrice,
-    maxSpend: budget,
+    maxSpend: Math.min(bounds.maxSpend, budget),
     shares: frozen.shares,
     slippageCents,
   }));
@@ -1160,6 +1188,7 @@ function RouteSheet({
     })) ?? legs;
   const plannedShares = route ? reviewLegs.reduce((sum, l) => sum + l.delivered, 0) : frozen.shares;
   const estimatedSpend = route ? reviewLegs.reduce((sum, l) => sum + l.cost, 0) : frozen.spend;
+  const sorCost = route?.feeBillingMode === 'sor_active' ? Number(route.sorFeeEstimate?.estimatedTotalFeeUsd ?? 0) : 0;
   const effectiveAverage = route ? Number(route.blendedEffective ?? estimatedSpend / plannedShares) : frozen.avgPrice;
 
   useEffect(() => {
@@ -1376,7 +1405,7 @@ function RouteSheet({
           <div className="small muted">Pays if {outcome} wins</div>
           <div className="review-amount num">{usd(plannedShares)}</div>
           <div className="small muted num">
-            {fmtShares(plannedShares)} shares · est. {usd(estimatedSpend)} · avg {cents(effectiveAverage)} incl. fees
+            {fmtShares(plannedShares)} shares · est. {usd(estimatedSpend)} · avg {cents(effectiveAverage)} incl. venue fees
           </div>
         </div>
         <div className="panel">
@@ -1413,6 +1442,8 @@ function RouteSheet({
                 />
               )
             )
+          ) : route?.sorFeeEstimate ? (
+            <SorFeeEstimateRows estimate={route.sorFeeEstimate} />
           ) : (
             <div className="kv">
               <span>Kairos fees</span>
@@ -1420,12 +1451,22 @@ function RouteSheet({
             </div>
           )}
           <div className="kv">
-            <span>Price cap incl. fees</span>
+            <span>Price cap incl. venue fees</span>
             <span className="num">{cents(bounds.maxPrice)} / share</span>
           </div>
           <div className="kv">
-            <span>Maximum spend</span>
-            <span className="num">{usd(budget)}</span>
+            <span>{route?.feeBillingMode === 'sor_active' ? 'Order cap before SOR fees' : 'Maximum spend'}</span>
+            <span className="num">{usd(request.maxSpend ?? budget)}</span>
+          </div>
+          {route?.feeBillingMode === 'sor_active' && (
+            <div className="kv">
+              <strong>Est. total with SOR fees</strong>
+              <strong>{usd(estimatedSpend + sorCost)}</strong>
+            </div>
+          )}
+          <div className="small muted">
+            {route?.feeBillingMode === 'sor_active' &&
+              'SOR fees are separate from your order cap. Review and pay them in Trading fees.'}
           </div>
         </div>
         {route && Number(route.unfilled) > 0 && (
@@ -1473,6 +1514,305 @@ function RouteSheet({
             data-testid="place-order"
           >
             Confirm buy
+          </Button>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+/** Market sell across linked venues: prepares a Kairos routed sell (with Enterprise SOR estimate) and falls back to per-venue sells if routing is unavailable. */
+function RoutedSellSheet({
+  accountId,
+  market,
+  tone,
+  outcome,
+  orders,
+  setupVenues,
+  notices,
+  onClose,
+  onDone,
+  onPolymarketSetup,
+}: {
+  accountId: string;
+  market: MarketDetail;
+  tone: 'yes' | 'no';
+  outcome: string;
+  orders: SimpleOrder[];
+  setupVenues: Venue[];
+  notices: LiquidityNotice[];
+  onClose: () => void;
+  onDone: () => void;
+  onPolymarketSetup: () => void;
+}) {
+  const [frozen] = useState(orders);
+  const totalShares = frozen.reduce((sum, o) => sum + o.size, 0);
+  const minFloor = Math.min(...frozen.map((o) => o.price));
+  const [request] = useState<RoutedSellRequest>(() => ({
+    marketId: market.marketId,
+    outcome,
+    legs: frozen.map((o) => ({ key: o.key, price: o.price, size: o.size })),
+    minPrice: minFloor,
+    shares: totalShares,
+    slippageCents: 5,
+  }));
+  const [phase, setPhase] = useState<'review' | 'sending' | 'done'>('review');
+  const [prepared, setPrepared] = useState<Exclude<PreparedRoute, { kind: 'failed' }> | undefined>();
+  const [preparing, setPreparing] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [expired, setExpired] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [result, setResult] = useState<RouteExecution>();
+  const [blocked, setBlocked] = useState<PredictionOrderError>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let active = true;
+    void api.predictionPrepareRoutedSell(accountId, request).then(
+      (next) => {
+        if (!active) return;
+        if (next.kind === 'failed') {
+          setResult(next.execution);
+          setPhase('done');
+        } else {
+          setPrepared(next);
+        }
+        setPreparing(false);
+      },
+      (err: Error) => {
+        if (!active) return;
+        if (isFeeBlock(err)) setBlocked(err);
+        else setError(err.message);
+        setPreparing(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [accountId, request, revision]);
+
+  useEffect(() => {
+    if (prepared?.kind !== 'kairos') return;
+    const timer = setTimeout(() => setExpired(true), Math.max(0, prepared.expiresAtMs - Date.now()));
+    return () => clearTimeout(timer);
+  }, [prepared]);
+
+  if (prepared?.kind === 'wallet') {
+    return (
+      <OrderSheet
+        accountId={accountId}
+        market={market}
+        tone={tone}
+        orders={frozen}
+        kind="market"
+        outcome={outcome}
+        setupVenues={setupVenues}
+        notices={notices}
+        onClose={onClose}
+        onDone={onDone}
+        onPolymarketSetup={onPolymarketSetup}
+      />
+    );
+  }
+
+  const route = prepared?.kind === 'kairos' ? prepared.route : undefined;
+  const reviewLegs =
+    route?.legs.map((l) => ({
+      key: frozen.find((o) => o.venue === l.venue)?.key ?? l.market,
+      venue: l.venue,
+      outcome: frozen.find((o) => o.venue === l.venue)?.outcome ?? outcome,
+      shares: Number(l.size),
+      limitPrice: Number(l.price),
+      netProceeds: Number(l.estNetProceeds ?? Number(l.price) * Number(l.size)),
+      fee: Number(l.estFee ?? 0),
+    })) ??
+    frozen.map((o) => ({
+      key: o.key,
+      venue: o.venue,
+      outcome: o.outcome,
+      shares: o.size,
+      limitPrice: o.price,
+      netProceeds: o.size * (o.avg ?? o.price),
+      fee: 0,
+    }));
+  const plannedShares = route ? Number(route.planned ?? totalShares) : totalShares;
+  const estProceeds = reviewLegs.reduce((sum, l) => sum + l.netProceeds, 0);
+  const sorFee = route?.feeBillingMode === 'sor_active' ? Number(route.sorFeeEstimate?.estimatedTotalFeeUsd ?? 0) : 0;
+  const avgNet = route?.blendedEffective ? Number(route.blendedEffective) : plannedShares > 0 ? estProceeds / plannedShares : 0;
+
+  const finish = () => {
+    onDone();
+    onClose();
+  };
+
+  const refresh = () => {
+    setBlocked(undefined);
+    setPrepared(undefined);
+    setError(undefined);
+    setExpired(false);
+    setPreparing(true);
+    setRevision((v) => v + 1);
+  };
+
+  const submit = async () => {
+    if (prepared?.kind !== 'kairos' || expired || uncertain || phase !== 'review') return;
+    setPhase('sending');
+    setError(undefined);
+    try {
+      const r = await api.predictionExecuteRoutedSell(accountId, prepared.id);
+      setResult(r);
+      setPhase('done');
+      applyTrade(
+        accountId,
+        r.legs.map((l) => ({
+          key: l.key,
+          outcome: reviewLegs.find((x) => x.key === l.key)?.outcome ?? outcome,
+          shares: l.filled ?? 0,
+          side: 'sell',
+        })),
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (isFeeBlock(e)) setBlocked(e);
+      else setError(msg);
+      setUncertain(
+        (e instanceof PredictionOrderError && e.code === 'ORDER_OUTCOME_UNKNOWN') ||
+          /outcome unknown|not confirmed|check your orders/i.test(msg),
+      );
+      setExpired(true);
+      setPhase('review');
+    }
+  };
+
+  if (phase !== 'review' && (result || phase === 'sending')) {
+    const filled = result?.filled ?? 0;
+    const working = result?.legs.some((l) => l.status === 'working');
+    return (
+      <Sheet
+        title={phase === 'sending' ? 'Submitting sell' : 'Sell results'}
+        onClose={phase === 'sending' ? () => undefined : finish}
+      >
+        <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
+          <div className={`exec-hero ${phase}`}>
+            <span className="exec-mark" aria-hidden>
+              {phase === 'sending' ? (
+                <Spinner size={22} />
+              ) : (
+                <Icon name={result?.uncertain || (!filled && !working) ? 'alert' : 'check'} size={24} />
+              )}
+            </span>
+            <div>
+              <div className="exec-title">
+                {phase === 'sending'
+                  ? `Selling ${outcome}…`
+                  : filled > 0
+                    ? `Sold ${fmtShares(filled)} ${outcome}`
+                    : result?.uncertain
+                      ? 'Order outcome unconfirmed'
+                      : working
+                        ? 'Sell sent'
+                        : 'Nothing filled'}
+              </div>
+              <div className="small muted">
+                {phase === 'sending'
+                  ? reviewLegs.length > 1
+                    ? `Submitting ${reviewLegs.length} venue sell orders, best bids first`
+                    : 'Signing and sending'
+                  : 'Check the venue results below.'}
+              </div>
+            </div>
+          </div>
+          <div className="exec-legs">
+            {(
+              result?.legs ?? reviewLegs.map((l) => ({ venue: l.venue, key: l.key, size: l.shares, status: 'sending' as const }))
+            ).map((l, i) => (
+              <div key={`${l.key}-${i}`} className={`exec-leg ${l.status}`}>
+                <span className="exec-leg-dot" aria-hidden>
+                  {l.status === 'sending' ? <Spinner size={12} /> : null}
+                </span>
+                <span className="num" style={{ flex: 1 }}>
+                  {'filled' in l && l.filled !== undefined ? `${fmtShares(l.filled)} of ${fmtShares(l.size)}` : fmtShares(l.size)}{' '}
+                  shares
+                  <span className="muted small"> · {venueName(l.venue)}</span>
+                  {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
+                </span>
+                <span className="small">{l.status === 'sending' ? '' : LEG_LABEL[l.status]}</span>
+              </div>
+            ))}
+          </div>
+          {phase === 'done' && (
+            <div className="row" style={{ gap: 8 }}>
+              <Button variant="secondary" style={{ flex: 1 }} onClick={() => navigate('/predict', { tab: 'orders' })}>
+                View orders
+              </Button>
+              <Button style={{ flex: 1 }} onClick={finish}>
+                Done
+              </Button>
+            </div>
+          )}
+        </div>
+      </Sheet>
+    );
+  }
+
+  return (
+    <Sheet title={`Sell ${outcome}`} onClose={onClose}>
+      <div className="stack" style={{ gap: 14 }}>
+        {preparing && (
+          <div className="row small muted" role="status" style={{ gap: 8 }}>
+            <Spinner size={14} /> Checking live venue bids…
+          </div>
+        )}
+        <div className="review-hero">
+          <div className="small muted">Est. proceeds after fees</div>
+          <div className="review-amount num">{usd(estProceeds - sorFee)}</div>
+          <div className="small muted num">
+            {fmtShares(plannedShares)} shares · avg {cents(avgNet)} before SOR fees
+            {route?.isFullClose ? ' · full close' : ''}
+          </div>
+        </div>
+        <div className="panel">
+          <div className="kv">
+            <span>Market</span>
+            <span>{market.title}</span>
+          </div>
+          {reviewLegs.map((l) => (
+            <div className="kv" key={l.key}>
+              <span>{venueName(l.venue)}</span>
+              <span className="num">
+                {fmtShares(l.shares)} shares down to {cents(l.limitPrice)}
+              </span>
+            </div>
+          ))}
+          {route?.sorFeeEstimate ? (
+            <SorFeeEstimateRows estimate={route.sorFeeEstimate} />
+          ) : (
+            <div className="kv">
+              <span>Kairos fees</span>
+              <span>Added per fill, paid right after</span>
+            </div>
+          )}
+        </div>
+        <ErrorNote error={error} />
+        {blocked ? (
+          <FeeBlockedNotice accountId={accountId} error={blocked} onSettled={refresh} />
+        ) : uncertain ? (
+          <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders' })}>
+            View orders
+          </Button>
+        ) : expired || (!preparing && !prepared) ? (
+          <Button variant="secondary" onClick={refresh}>
+            Refresh sell route
+          </Button>
+        ) : (
+          <Button
+            variant="dark"
+            className={`trade-cta ${tone}`}
+            onClick={submit}
+            disabled={preparing || !prepared}
+            data-testid="place-order"
+          >
+            Confirm sell
           </Button>
         )}
       </div>

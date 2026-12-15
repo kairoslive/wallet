@@ -1,6 +1,6 @@
 import { getAddress, isAddress } from 'viem';
 import { comboUnits, validateCombo } from './combos';
-import type { Action, FeeModel, Step, WalletRoute } from './types';
+import type { Action, FeeModel, Side, Step, WalletRoute } from './types';
 import { allInPrice, feePerShare } from './router';
 
 /**
@@ -522,13 +522,17 @@ function verifyHyperliquidRequest(td: TypedData, ctx: VerifyContext, fail: (r: s
 
 // ------------------------------------------------------------------ routed orders (smart order routing)
 
-/** What the user confirmed for a routed buy, from the wallet's own plan and cross-venue link. */
+/** What the user confirmed for a routed buy or sell, from the wallet's own plan and cross-venue link. */
 export interface RouteContext {
-  /** Each venue the buy may use: the order market reference and the token id of the side being bought. */
+  /** Defaults to `'buy'` for backwards compatibility. */
+  side?: Side;
+  /** Each venue the route may use: the order market reference and the token id of the side being traded. */
   markets: { venue: string; market: string; tokenId: string; outcome: string; fee?: FeeModel }[];
-  /** No leg may be priced above this (all-in, as the user saw it). */
+  /** On buys: no leg may be priced above this (all-in, as the user saw it). */
   maxPrice: number;
-  /** Price × size summed over every leg can't exceed this. */
+  /** On sells: no leg's effective net price may fall below this floor (0–1). */
+  minPrice?: number;
+  /** On buys: price × size summed over every leg can't exceed this. */
   maxSpend: number;
   /** Shares summed over every leg can't exceed this. */
   maxShares: number;
@@ -552,8 +556,15 @@ export function verifyRoutePlan(route: WalletRoute | undefined, ctx: { route: Ro
     throw new UnsafeSigningRequestError(reason);
   };
   if (!route || !Array.isArray(route.legs) || !route.legs.length) return fail('the routed order has no plan');
-  const plan = JSON.stringify(
-    route.legs.map((l) => [
+  const expectedSide: Side = ctx.route.side ?? 'buy';
+  if (route.side !== undefined && route.side !== expectedSide) {
+    fail(`the route side (${String(route.side)}) does not match your ${expectedSide}`);
+  }
+  const plan = JSON.stringify({
+    side: expectedSide,
+    routeOrderId: route.routeOrderId,
+    billing: [route.feeBillingMode, route.feeBillingScope, route.sorFeeEstimate],
+    legs: route.legs.map((l) => [
       l.venue,
       l.market,
       l.outcome,
@@ -562,10 +573,12 @@ export function verifyRoutePlan(route: WalletRoute | undefined, ctx: { route: Ro
       l.timeInForce,
       l.effectiveLimit,
       l.estCost,
+      l.estGrossProceeds,
+      l.estNetProceeds,
       l.delivered,
       l.estFee,
     ]),
-  );
+  });
   if (ctx.progress.plan !== undefined) {
     if (ctx.progress.plan !== plan) fail('the plan changed while signing');
     return;
@@ -582,37 +595,56 @@ export function verifyRoutePlan(route: WalletRoute | undefined, ctx: { route: Ro
         .trim()
         .toLowerCase() !== market.outcome.trim().toLowerCase()
     )
-      fail('a leg buys a different outcome than you chose');
+      fail(`a leg ${expectedSide === 'sell' ? 'sells' : 'buys'} a different outcome than you chose`);
     const price = Number(leg.price);
     const size = Number(leg.size);
     const effective = Number(leg.effectiveLimit ?? price);
-    const cost = Number(leg.estCost ?? price * size);
-    const delivered = Number(leg.delivered ?? size);
     const fee = Number(leg.estFee ?? 0);
     if (
       !(price > 0 && price < 1) ||
       !Number.isFinite(size) ||
       size <= 0 ||
-      !Number.isFinite(cost) ||
-      cost < 0 ||
-      !Number.isFinite(delivered) ||
-      delivered <= 0 ||
-      delivered > size + 1e-9 ||
       !Number.isFinite(fee) ||
       fee < 0 ||
-      !Number.isFinite(effective) ||
-      effective < price - 1e-9
-    )
+      !Number.isFinite(effective)
+    ) {
       fail('the plan has an invalid leg');
-    if (Math.max(effective, allInPrice(market.fee, price)) > ctx.route.maxPrice + 1e-6)
-      fail('a leg is priced above what you confirmed');
+    }
     if (leg.timeInForce && !['FAK', 'IOC'].includes(String(leg.timeInForce).toUpperCase())) fail('a leg would rest on the book');
-    const collateralFee = market.fee?.kind === 'curve' ? feePerShare(market.fee, price) * size : 0;
-    spend += Math.max(cost, price * size + collateralFee);
+    if (expectedSide === 'sell') {
+      const gross = Number(leg.estGrossProceeds ?? price * size);
+      const net = Number(leg.estNetProceeds ?? Math.max(0, gross - fee));
+      if (!Number.isFinite(gross) || gross < 0 || !Number.isFinite(net) || net < 0 || effective > price + 1e-9 || effective < 0) {
+        fail('the plan has an invalid leg');
+      }
+      const floor = ctx.route.minPrice ?? 0;
+      if (effective < floor - 1e-6 || price < floor - 1e-6) {
+        fail('a leg sells below the price floor you confirmed');
+      }
+    } else {
+      const cost = Number(leg.estCost ?? price * size);
+      const delivered = Number(leg.delivered ?? size);
+      if (
+        !Number.isFinite(cost) ||
+        cost < 0 ||
+        !Number.isFinite(delivered) ||
+        delivered <= 0 ||
+        delivered > size + 1e-9 ||
+        effective < price - 1e-9
+      ) {
+        fail('the plan has an invalid leg');
+      }
+      if (Math.max(effective, allInPrice(market.fee, price)) > ctx.route.maxPrice + 1e-6)
+        fail('a leg is priced above what you confirmed');
+      const collateralFee = market.fee?.kind === 'curve' ? feePerShare(market.fee, price) * size : 0;
+      spend += Math.max(cost, price * size + collateralFee);
+    }
     shares += size;
   }
-  if (spend > ctx.route.maxSpend + 1e-6) fail('the plan spends more than you confirmed');
-  if (shares > ctx.route.maxShares + 1e-6) fail('the plan buys more than you confirmed');
+  if (expectedSide === 'buy' && spend > ctx.route.maxSpend + 1e-6) fail('the plan spends more than you confirmed');
+  if (shares > ctx.route.maxShares + 1e-6) {
+    fail(expectedSide === 'sell' ? 'the plan sells more than you confirmed' : 'the plan buys more than you confirmed');
+  }
   ctx.progress.plan = plan;
 }
 
@@ -649,7 +681,7 @@ export function verifyRoutedStep(
       type: 'order',
       market: leg.market,
       outcome: market.outcome,
-      side: 'buy',
+      side: ctx.route.side ?? 'buy',
       price: leg.price,
       size: leg.size,
       timeInForce: tif,

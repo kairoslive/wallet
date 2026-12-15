@@ -1,18 +1,33 @@
 import { getAddress, isAddress, type Hex } from 'viem';
 import { formatUnits, parseUnits } from '../format';
 import { HttpError } from '../http';
+import type { FeeBillingMode, SorBenchmarkKind, SorFeeEstimate } from './types';
 import { BSC_USDT_ADDRESS, PUSD_ADDRESS, UnsafeSigningRequestError } from './verify';
 
 /**
- * Kairos trading fees (`/v3/fees`): the Kairos and partner fee on each fill accrue as a debt per
- * venue, paid in one settlement the wallet signs (Polymarket deposit wallet) or sends (Predict.fun,
- * or a Polymarket wallet that holds its own pUSD). Everything Kairos asks the wallet to sign or send
- * for a settlement is checked here first.
+ * Kairos trading fees (`/v3/fees`): legacy per-venue fees (`polymarket`, `predictfun`) and unified
+ * Enterprise SOR debt (`polygon:pusd`, `bsc:usdt`, `arbitrum:usdc`, `base:usdc`), paid in one
+ * settlement the wallet signs (Polymarket deposit wallet) or sends directly on-chain. Everything
+ * Kairos asks the wallet to sign or send for a settlement is checked here first.
  */
 
 export type FeeVenue = 'polymarket' | 'predictfun';
 export const FEE_VENUES: FeeVenue[] = ['polymarket', 'predictfun'];
 export const isFeeVenue = (v: unknown): v is FeeVenue => v === 'polymarket' || v === 'predictfun';
+
+/** Circle native USDC on Arbitrum One and Base mainnet (6 decimals), used by unified SOR settlements. */
+export const ARBITRUM_USDC_ADDRESS = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+export const BASE_USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+
+export type DirectUnifiedFeeRail = 'polygon:pusd' | 'bsc:usdt' | 'arbitrum:usdc' | 'base:usdc';
+export type UnifiedFeeRail = DirectUnifiedFeeRail | 'relay_bridge';
+export type FeeTarget = FeeVenue | DirectUnifiedFeeRail;
+
+export const DIRECT_UNIFIED_FEE_RAILS: DirectUnifiedFeeRail[] = ['polygon:pusd', 'bsc:usdt', 'arbitrum:usdc', 'base:usdc'];
+export const isDirectUnifiedFeeRail = (v: unknown): v is DirectUnifiedFeeRail =>
+  v === 'polygon:pusd' || v === 'bsc:usdt' || v === 'arbitrum:usdc' || v === 'base:usdc';
+export const isUnifiedFeeRail = (v: unknown): v is UnifiedFeeRail => isDirectUnifiedFeeRail(v) || v === 'relay_bridge';
+export const isFeeTarget = (v: unknown): v is FeeTarget => isFeeVenue(v) || isDirectUnifiedFeeRail(v);
 
 export interface FeeRail {
   chainId: number;
@@ -48,10 +63,47 @@ export const FEE_RAILS: Record<FeeVenue, FeeRail> = {
   },
 };
 
-/** With settlement blocking off, buys are refused only once a wallet owes this much on a venue. */
+export const UNIFIED_FEE_RAILS: Record<DirectUnifiedFeeRail, FeeRail> = {
+  'polygon:pusd': FEE_RAILS.polymarket,
+  'bsc:usdt': FEE_RAILS.predictfun,
+  'arbitrum:usdc': {
+    chainId: 42161,
+    token: ARBITRUM_USDC_ADDRESS,
+    decimals: 6,
+    currency: 'USDC',
+    networkId: 'arbitrum',
+    network: 'Arbitrum One',
+    gasSymbol: 'ETH',
+  },
+  'base:usdc': {
+    chainId: 8453,
+    token: BASE_USDC_ADDRESS,
+    decimals: 6,
+    currency: 'USDC',
+    networkId: 'base',
+    network: 'Base',
+    gasSymbol: 'ETH',
+  },
+};
+
+export const feeRailOf = (target: FeeTarget): FeeRail => (isFeeVenue(target) ? FEE_RAILS[target] : UNIFIED_FEE_RAILS[target]);
+
+/** With settlement blocking off, buys are refused only once a wallet owes this much on a venue or unified ledger. */
 export const MAX_FEE_DEBT_USD = 10_000;
 
 export const assetKeyOf = (venue: FeeVenue) => `evm:${FEE_RAILS[venue].chainId}:${FEE_RAILS[venue].token.toLowerCase()}`;
+export const assetKeyOfTarget = (target: FeeTarget) => {
+  const rail = feeRailOf(target);
+  return `evm:${rail.chainId}:${rail.token.toLowerCase()}`;
+};
+
+/** Converts micro-USD (`10^-6 USD`) to exact raw ERC-20 units for 6..=18 decimal tokens. */
+export function microUsdToRaw(microUsd: string | bigint, decimals: number): bigint {
+  if (!Number.isInteger(decimals) || decimals < 6 || decimals > 18) {
+    throw new Error(`Unsupported settlement token decimals: ${decimals}`);
+  }
+  return BigInt(microUsd) * 10n ** BigInt(decimals - 6);
+}
 
 /** The venue whose collateral an `evm:<chainId>:<token>` asset key names. */
 export function venueOfAsset(assetKey: unknown): FeeVenue | undefined {
@@ -59,8 +111,8 @@ export function venueOfAsset(assetKey: unknown): FeeVenue | undefined {
   return FEE_VENUES.find((v) => assetKeyOf(v) === assetKey.toLowerCase());
 }
 
-export type FeeSettlementStatus = 'awaiting_signature' | 'submitted' | 'confirmed' | 'failed' | 'expired';
-export const FINAL_SETTLEMENT = new Set<FeeSettlementStatus>(['confirmed', 'failed', 'expired']);
+export type FeeSettlementStatus = 'awaiting_signature' | 'submitted' | 'confirmed' | 'failed' | 'expired' | 'refunded';
+export const FINAL_SETTLEMENT = new Set<FeeSettlementStatus>(['confirmed', 'failed', 'expired', 'refunded']);
 
 export interface FeeWalletRequest {
   kind: 'signature' | 'transaction';
@@ -71,7 +123,9 @@ export interface FeeWalletRequest {
 
 export interface FeeSettlement {
   id: string;
-  venue: FeeVenue;
+  /** Legacy per-venue settlement names its venue; unified Enterprise SOR settlements set `venue: null` and `rail`. */
+  venue: FeeVenue | null;
+  rail?: UnifiedFeeRail | null;
   status: FeeSettlementStatus;
   holdingWallet: string;
   assetKey: string;
@@ -81,7 +135,13 @@ export interface FeeSettlement {
   treasury: string;
   decimals: number;
   amountRaw: string;
+  /** Unified SOR settlement amount in micro-USD (`10^-6 USD`). */
+  amountMicroUsd?: string | null;
+  sourceChainId?: string | null;
+  sourceToken?: string | null;
+  relayRequestId?: string | null;
   transactionHash: string | null;
+  destTxHash?: string | null;
   expiresAt: string | null;
   failure: string | null;
   walletRequest: FeeWalletRequest | null;
@@ -113,6 +173,12 @@ export interface FeeAuto {
 
 export interface FeeSummary {
   venues: VenueFees[];
+  /** Unified Enterprise SOR unpaid debt in micro-USD (`10^-6 USD`), when the partner/wallet uses SOR billing. */
+  unifiedOwedMicroUsd?: string | null;
+  /** Direct EVM rails (e.g. `polygon:pusd`, `bsc:usdt`, `arbitrum:usdc`, `base:usdc`) allowed for unified settlement. */
+  availableRails?: UnifiedFeeRail[];
+  /** Open unified SOR settlement, if any. */
+  unifiedSettlement?: FeeSettlement | null;
 }
 
 /** `estimatedFee` on an order or combo waiting for its signature: amounts in whole collateral units. */
@@ -208,14 +274,80 @@ export function sameEstimatedFee(a: EstimatedFee | undefined, b: EstimatedFee | 
   );
 }
 
+/**
+ * Reads an Enterprise SOR `sorFeeEstimate` attached to a routed quote or step.
+ * Unlike legacy per-leg `estimatedFee`, an uncapped SOR savings-share fee (`uncapped: true`) may
+ * exceed 10% of fill notional when realized savings vs the benchmark venue are large.
+ */
+export function parseSorFeeEstimate(raw: unknown): SorFeeEstimate | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const f = raw as Record<string, unknown>;
+  const billingMode = f.billingMode;
+  if (billingMode !== 'sor_active' && billingMode !== 'sor_shadow') return undefined;
+  const benchmarkKind = f.benchmarkKind;
+  if (benchmarkKind !== 'second_best_venue' && benchmarkKind !== 'reference_venue' && benchmarkKind !== 'best_single_venue') {
+    return undefined;
+  }
+  if (typeof f.isEstimate !== 'boolean' || typeof f.uncapped !== 'boolean') return undefined;
+  const isDec = (v: unknown): v is string => typeof v === 'string' && DECIMAL.test(v);
+  if (
+    !isDec(f.estimatedFillPrice) ||
+    !isDec(f.estimatedSavingsUsd) ||
+    !isDec(f.estimatedSavingsBps) ||
+    !isDec(f.estimatedKairosFeeUsd) ||
+    !isDec(f.estimatedPartnerFeeUsd) ||
+    !isDec(f.estimatedTotalFeeUsd)
+  ) {
+    return undefined;
+  }
+  const benchmarkVenue = f.benchmarkVenue === null || f.benchmarkVenue === undefined ? null : String(f.benchmarkVenue);
+  const estimatedBenchmarkPrice =
+    f.estimatedBenchmarkPrice === null || f.estimatedBenchmarkPrice === undefined
+      ? null
+      : isDec(f.estimatedBenchmarkPrice)
+        ? f.estimatedBenchmarkPrice
+        : undefined;
+  if (estimatedBenchmarkPrice === undefined) return undefined;
+  const maxFeeUsd = f.maxFeeUsd === null || f.maxFeeUsd === undefined ? null : isDec(f.maxFeeUsd) ? f.maxFeeUsd : undefined;
+  if (maxFeeUsd === undefined) return undefined;
+  if (Math.abs(Number(f.estimatedKairosFeeUsd) + Number(f.estimatedPartnerFeeUsd) - Number(f.estimatedTotalFeeUsd)) > 1e-5) {
+    return undefined;
+  }
+  if (maxFeeUsd !== null && Number(f.estimatedTotalFeeUsd) > Number(maxFeeUsd) + 1e-5) {
+    return undefined;
+  }
+  return {
+    billingMode: billingMode as FeeBillingMode,
+    isEstimate: f.isEstimate,
+    benchmarkKind: benchmarkKind as SorBenchmarkKind,
+    benchmarkVenue,
+    estimatedBenchmarkPrice,
+    estimatedFillPrice: f.estimatedFillPrice,
+    estimatedSavingsUsd: f.estimatedSavingsUsd,
+    estimatedSavingsBps: f.estimatedSavingsBps,
+    estimatedKairosFeeUsd: f.estimatedKairosFeeUsd,
+    estimatedPartnerFeeUsd: f.estimatedPartnerFeeUsd,
+    estimatedTotalFeeUsd: f.estimatedTotalFeeUsd,
+    maxFeeUsd,
+    uncapped: f.uncapped,
+    ...(typeof f.isFullClose === 'boolean' ? { isFullClose: f.isFullClose } : {}),
+  };
+}
+
 // ------------------------------------------------------------------ refusals Kairos sends
 
-/** A buy refused with `FEE_SETTLEMENT_REQUIRED`: what's owed, and the limit that refused it. */
+/** A buy or withdrawal refused with `FEE_SETTLEMENT_REQUIRED`: what's owed, and the limit that refused it. */
 export interface FeeBlock {
   venue?: FeeVenue;
   assetKey?: string;
   owedRaw?: string;
   thresholdRaw?: string;
+  /** True when the refusal comes from the unified Enterprise SOR debt gate. */
+  unified?: boolean;
+  /** Unified SOR unpaid debt in micro-USD (`10^-6 USD`). */
+  unifiedOwedMicroUsd?: string;
+  /** Unified SOR blocking threshold in micro-USD (`10^-6 USD`). */
+  thresholdMicroUsd?: string;
 }
 
 const codeOf = (body: unknown): string | undefined => {
@@ -227,8 +359,8 @@ const codeOf = (body: unknown): string | undefined => {
 const raw = (v: unknown) => (typeof v === 'string' && /^-?\d+$/.test(v) ? v : undefined);
 
 /**
- * The fee block behind a refusal: a `409 FEE_SETTLEMENT_REQUIRED` (wallet API or SDK), or an action
- * that ended with that code (a buy that was waiting on setup carries no amounts).
+ * The fee block behind a refusal: a `409 FEE_SETTLEMENT_REQUIRED` (wallet API or SDK, legacy or unified SOR),
+ * or an action that ended with that code (a buy that was waiting on setup carries no amounts).
  */
 export function feeBlockOf(e: unknown): FeeBlock | undefined {
   if (!e || typeof e !== 'object') return undefined;
@@ -236,6 +368,15 @@ export function feeBlockOf(e: unknown): FeeBlock | undefined {
   if (err.code === 'FEE_SETTLEMENT_REQUIRED' && err.fee) return err.fee;
   const body = err.body && typeof err.body === 'object' ? (err.body as Record<string, unknown>) : undefined;
   if ((e instanceof HttpError || typeof err.status === 'number') && codeOf(body) === 'FEE_SETTLEMENT_REQUIRED') {
+    const unifiedOwedMicroUsd = raw(body?.unifiedOwedMicroUsd);
+    const thresholdMicroUsd = raw(body?.thresholdMicroUsd);
+    if (unifiedOwedMicroUsd !== undefined || thresholdMicroUsd !== undefined) {
+      return {
+        unified: true,
+        unifiedOwedMicroUsd,
+        thresholdMicroUsd,
+      };
+    }
     return {
       venue: venueOfAsset(body?.assetKey),
       assetKey: body?.assetKey as string,
@@ -259,10 +400,10 @@ export function planFeeQuoteStale(error: { code?: string; message?: string } | n
   return error?.code === 'PREFLIGHT_REFUSED' && /FEE_QUOTE_STALE/.test(error.message ?? '');
 }
 
-/** `this wallet has no unpaid fees`: nothing to settle. */
+/** `this wallet has no unpaid fees` or `this wallet has no unpaid SOR fees`: nothing to settle. */
 export function nothingOwed(e: unknown): boolean {
   const err = e as { status?: number; message?: string };
-  return err?.status === 409 && /no unpaid fees/i.test(err.message ?? '');
+  return err?.status === 409 && /no unpaid (?:sor )?fees/i.test(err.message ?? '');
 }
 
 // ------------------------------------------------------------------ amounts
@@ -332,7 +473,8 @@ const BATCH_MAX_SECONDS = 40 * 60;
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 interface PaymentBase {
-  venue: FeeVenue;
+  venue: FeeVenue | null;
+  rail?: DirectUnifiedFeeRail;
   chainId: number;
   holdingWallet: string;
   treasury: string;
@@ -344,14 +486,25 @@ export type FeePayment =
   | (PaymentBase & { kind: 'signature'; typedData: BatchTypedData; deadline: number })
   | (PaymentBase & { kind: 'transaction'; tx: { from: Hex; to: Hex; data: Hex; value: 0n } });
 
-export interface FeeCheckContext {
-  /** The account's own address: it signs, or sends the transfer. */
-  wallet: string;
-  venue: FeeVenue;
-  /** Polymarket's deposit wallet, which pays a `kind: signature` settlement. */
-  tradingWallet?: string;
-  now?: number;
-}
+export type FeeCheckContext =
+  | {
+      /** The account's own address: it signs, or sends the transfer. */
+      wallet: string;
+      venue: FeeVenue;
+      rail?: undefined;
+      /** Polymarket's deposit wallet, which pays a `kind: signature` settlement. */
+      tradingWallet?: string;
+      now?: number;
+    }
+  | {
+      /** The account's own address: it signs, or sends the transfer. */
+      wallet: string;
+      rail: DirectUnifiedFeeRail;
+      venue?: undefined;
+      /** Polymarket's deposit wallet, which pays a `polygon:pusd` `kind: signature` settlement. */
+      tradingWallet?: string;
+      now?: number;
+    };
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 const isAddr = (a: unknown): a is string => typeof a === 'string' && isAddress(a, { strict: false });
@@ -373,7 +526,7 @@ const DOMAIN_TYPE = [
 
 /**
  * Checks a settlement awaiting the wallet and returns exactly what to sign or send. Refuses anything
- * but one transfer of `amountRaw` of the venue's collateral, on the venue's chain, from the holding
+ * but one transfer of `amountRaw` of the venue or rail's collateral, on its chain, from the holding
  * wallet to the settlement's `treasury`.
  */
 export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayment {
@@ -382,13 +535,28 @@ export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayme
   };
   if (!input || typeof input !== 'object') return fail('no settlement');
   const s = input as FeeSettlement;
-  const rail = FEE_RAILS[ctx.venue];
-  if (s.venue !== ctx.venue) fail(`it is for ${String(s.venue)}, not ${ctx.venue}`);
+  const unified = ctx.rail !== undefined;
+  const target: FeeTarget = unified ? ctx.rail! : ctx.venue!;
+  const rail = feeRailOf(target);
+  if (unified) {
+    if (s.venue !== null && s.venue !== undefined) fail(`it is a legacy ${String(s.venue)} settlement, not unified`);
+    if (s.rail !== ctx.rail) fail(`it is for ${String(s.rail)}, not ${ctx.rail}`);
+  } else {
+    if (s.venue !== ctx.venue) fail(`it is for ${String(s.venue)}, not ${ctx.venue}`);
+  }
   if (s.status !== 'awaiting_signature' || !s.walletRequest) fail('it is not waiting for this wallet');
   if (!same(s.token, rail.token) || String(s.chainId) !== String(rail.chainId)) fail(`it pays in another asset or chain`);
-  if (typeof s.assetKey !== 'string' || s.assetKey.toLowerCase() !== assetKeyOf(ctx.venue)) fail('it names another asset');
+  if (typeof s.assetKey !== 'string' || s.assetKey.toLowerCase() !== assetKeyOfTarget(target)) fail('it names another asset');
   if (s.decimals !== rail.decimals) fail('it names the wrong number of decimals');
   if (typeof s.amountRaw !== 'string' || !/^[1-9]\d{0,77}$/.test(s.amountRaw)) fail('its amount is not a positive whole number');
+  if (unified && s.amountMicroUsd !== undefined && s.amountMicroUsd !== null) {
+    if (typeof s.amountMicroUsd !== 'string' || !/^[1-9]\d{0,77}$/.test(s.amountMicroUsd)) {
+      fail('its micro-USD amount is invalid');
+    }
+    if (microUsdToRaw(s.amountMicroUsd, rail.decimals) !== BigInt(s.amountRaw)) {
+      fail('its token amount does not match its micro-USD debt');
+    }
+  }
   if (!isAddr(s.treasury) || same(s.treasury, ZERO) || same(s.treasury, rail.token)) fail('it has no valid payee');
   if (!isAddr(s.holdingWallet)) fail('it has no paying wallet');
   const req = s.walletRequest!;
@@ -397,7 +565,8 @@ export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayme
   if (!request || typeof request !== 'object' || !Array.isArray(request.params)) fail('it has no request');
   const transfer = transferData(s.treasury, s.amountRaw);
   const base: PaymentBase = {
-    venue: ctx.venue,
+    venue: unified ? null : ctx.venue!,
+    ...(unified ? { rail: ctx.rail } : {}),
     chainId: rail.chainId,
     holdingWallet: getAddress(s.holdingWallet),
     treasury: getAddress(s.treasury),
@@ -405,8 +574,10 @@ export function verifySettlement(input: unknown, ctx: FeeCheckContext): FeePayme
   };
 
   if (req.kind === 'signature') {
-    // Only a Polymarket deposit wallet pays by signature: its owner signs a batch the relayer runs.
-    if (ctx.venue !== 'polymarket') fail('this venue is paid by transaction');
+    // Only a Polygon pUSD deposit wallet pays by signature: its owner signs a batch the relayer runs.
+    if (target !== 'polymarket' && target !== 'polygon:pusd') {
+      fail(unified ? 'this rail is paid by transaction' : 'this venue is paid by transaction');
+    }
     if (!ctx.tradingWallet || !same(s.holdingWallet, ctx.tradingWallet)) fail('it is not paid from your trading wallet');
     if (same(s.holdingWallet, ctx.wallet)) fail('a signature cannot pay from this wallet itself');
     if (request.method !== 'eth_signTypedData_v4' || request.params.length !== 2) fail('it is not a typed-data signature');

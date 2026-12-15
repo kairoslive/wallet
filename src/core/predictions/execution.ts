@@ -1,6 +1,6 @@
 import { HttpError } from '../http';
 import { feeBlockOf, type EstimatedFee, type FeeBlock } from './fees';
-import type { OrderResult, RoutedOrderResult, WalletRoute } from './types';
+import type { FeeBillingMode, FeeBillingScope, OrderResult, RoutedOrderResult, Side, SorFeeEstimate, WalletRoute } from './types';
 import { parseMarketKey, type Venue } from './venues';
 
 /**
@@ -29,6 +29,27 @@ export interface RoutedBuyRequest {
   slippageCents?: number;
   /** Hard collateral ceiling for the reviewed route. */
   maxSpend?: number;
+}
+
+/** A routed sell as the user confirmed it: the plan's sell legs across linked venues. */
+export interface RoutedSellRequest {
+  /** The market the user opened (wallet market key). */
+  marketId: string;
+  /** The outcome name on that market. */
+  outcome: string;
+  legs: {
+    /** Wallet market key of this venue's market. */
+    key: string;
+    /** Floor limit price, 0–1. */
+    price: number;
+    /** Shares to sell on this venue. */
+    size: number;
+  }[];
+  /** Lowest acceptable net price per share across legs (0–1). */
+  minPrice?: number;
+  /** Total shares to sell across venues. */
+  shares: number;
+  slippageCents?: number;
 }
 
 export type PreparedRoute =
@@ -70,11 +91,17 @@ export interface RouteLegResult {
 export interface RouteExecution {
   /** `kairos`: Kairos' own routedOrder ran it. `wallet`: the wallet placed one order per venue itself. */
   mode: 'kairos' | 'wallet';
+  side?: Side;
   legs: RouteLegResult[];
   /** Shares confirmed filled so far (orders still working may add more). */
   filled: number;
   /** Some leg may be live without confirmation: check orders before buying again. */
   uncertain: boolean;
+  /** Enterprise SOR billing metadata when Kairos ran the routed order. */
+  routeOrderId?: string;
+  feeBillingMode?: FeeBillingMode;
+  feeBillingScope?: FeeBillingScope;
+  sorFeeEstimate?: SorFeeEstimate | null;
 }
 
 export type PredictionErrorCode =
@@ -218,9 +245,14 @@ export function toRouteExecution(result: RoutedOrderResult, legs: { key: string;
   });
   return {
     mode: 'kairos',
+    ...(result.side ? { side: result.side } : {}),
     legs: out,
     filled: out.reduce((s, l) => s + (l.filled ?? 0), 0),
     uncertain: out.some((l) => l.status === 'unknown'),
+    ...(result.routeOrderId ? { routeOrderId: result.routeOrderId } : {}),
+    ...(result.feeBillingMode ? { feeBillingMode: result.feeBillingMode } : {}),
+    ...(result.feeBillingScope ? { feeBillingScope: result.feeBillingScope } : {}),
+    ...(result.sorFeeEstimate !== undefined ? { sorFeeEstimate: result.sorFeeEstimate } : {}),
   };
 }
 

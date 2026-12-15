@@ -3,10 +3,12 @@ import { WALLET_API_VERSION } from '../predictions/client';
 import type { KairosConfig } from '../predictions/types';
 import {
   isPerpVenue,
+  PERP_VENUES,
   perpMarketDataVenue,
   type PerpCandle,
   type PerpFundingPoint,
   type PerpInstrument,
+  type PerpInstrumentMatch,
   type PerpMarketDataVenue,
   type PerpOrderRow,
   type PerpPortfolio,
@@ -16,6 +18,7 @@ import {
   type PerpVenue,
   type PerpVenueInfo,
 } from './types';
+export { previewPerpRoute, startPerpRoute } from './routing';
 
 // `null` is dropped too: an argument left out in the popup reaches the background as null.
 const qs = (params: Record<string, string | number | boolean | null | undefined>) =>
@@ -96,6 +99,30 @@ interface RawPerpInstrument {
   execution_instrument_id?: string | null;
 }
 
+function mapRawPerpInstrument(r: RawPerpInstrument): PerpInstrument | null {
+  const execVenue = r.execution_venue ?? (r.venue === 'hyperliquid' ? 'hyperliquid_perps' : r.venue);
+  if (!isPerpVenue(execVenue)) return null;
+  const maxLev = r.max_leverage !== null && r.max_leverage !== undefined ? Number(r.max_leverage) : undefined;
+  return {
+    instrumentId: r.instrument_id,
+    venue: perpMarketDataVenue(execVenue),
+    executionVenue: execVenue,
+    venueInstrumentId: r.venue_instrument_id,
+    executionInstrumentId: r.execution_instrument_id ?? r.venue_instrument_id,
+    displaySymbol: r.display_symbol,
+    baseAsset: r.base_asset_id,
+    quoteAsset: r.quote_asset_id,
+    collateralAsset: r.collateral_asset_id,
+    settlementAsset: r.settlement_asset_id,
+    nativeQuantityUnit: r.native_quantity_unit,
+    status: r.status,
+    isolatedOnly: !!r.isolated_only,
+    maxLeverage: Number.isFinite(maxLev) ? maxLev : undefined,
+    priceIncrement: r.price_increment ?? undefined,
+    sizeIncrement: r.size_increment ?? undefined,
+  };
+}
+
 export async function getPerpInstruments(
   cfg: KairosConfig,
   opts: { venue?: PerpVenue | PerpMarketDataVenue | null; status?: string; limit?: number } = {},
@@ -115,29 +142,61 @@ export async function getPerpInstruments(
   const out: PerpInstrument[] = [];
   for (const r of rows ?? []) {
     if (opts.status && r.status && r.status !== opts.status) continue;
-    const execVenue = r.execution_venue ?? (r.venue === 'hyperliquid' ? 'hyperliquid_perps' : r.venue);
-    if (!isPerpVenue(execVenue)) continue;
-    const maxLev = r.max_leverage !== null && r.max_leverage !== undefined ? Number(r.max_leverage) : undefined;
-    out.push({
-      instrumentId: r.instrument_id,
-      venue: perpMarketDataVenue(execVenue),
-      executionVenue: execVenue,
-      venueInstrumentId: r.venue_instrument_id,
-      executionInstrumentId: r.execution_instrument_id ?? r.venue_instrument_id,
-      displaySymbol: r.display_symbol,
-      baseAsset: r.base_asset_id,
-      quoteAsset: r.quote_asset_id,
-      collateralAsset: r.collateral_asset_id,
-      settlementAsset: r.settlement_asset_id,
-      nativeQuantityUnit: r.native_quantity_unit,
-      status: r.status,
-      isolatedOnly: !!r.isolated_only,
-      maxLeverage: Number.isFinite(maxLev) ? maxLev : undefined,
-      priceIncrement: r.price_increment ?? undefined,
-      sizeIncrement: r.size_increment ?? undefined,
-    });
+    const mapped = mapRawPerpInstrument(r);
+    if (mapped) out.push(mapped);
   }
   return out;
+}
+
+interface RawPerpInstrumentMatch {
+  base_asset_id: string;
+  multiple_listings_on_venue?: boolean;
+  instruments?: RawPerpInstrument[];
+}
+
+export async function getPerpInstrumentMatches(
+  cfg: KairosConfig,
+  opts: { baseAsset?: string | null; venues?: (PerpVenue | PerpMarketDataVenue | string)[] | string | null } = {},
+  fetchFn?: Fetch,
+): Promise<PerpInstrumentMatch[]> {
+  const baseAsset = opts.baseAsset?.trim().toUpperCase() || undefined;
+  const toDataVenue = (v: string) => {
+    const trimmed = v.trim();
+    return trimmed === 'hyperliquid_perps' ? 'hyperliquid' : trimmed;
+  };
+  const venuesList = Array.isArray(opts.venues)
+    ? opts.venues.map(toDataVenue).filter(Boolean)
+    : typeof opts.venues === 'string'
+      ? opts.venues.split(',').map(toDataVenue).filter(Boolean)
+      : [];
+  const query = qs({
+    base_asset: baseAsset,
+    venues: venuesList.length ? venuesList.join(',') : undefined,
+  });
+  const rows = await getJson<RawPerpInstrumentMatch[]>(
+    joinUrl(cfg.dataUrl, query ? `perpetuals/instrument-matches?${query}` : 'perpetuals/instrument-matches'),
+    {},
+    fetchFn,
+  );
+  return (rows ?? []).map((group) => {
+    const rawInstruments = group.instruments ?? [];
+    const venues = Array.from(new Set(rawInstruments.map((r) => r.venue).filter(Boolean)));
+    const instruments: PerpInstrument[] = [];
+    for (const r of rawInstruments) {
+      const mapped = mapRawPerpInstrument(r);
+      if (mapped) instruments.push(mapped);
+    }
+    const activeVenues = new Set(
+      instruments.filter((inst) => !inst.status || inst.status.toLowerCase() === 'active').map((inst) => inst.executionVenue),
+    );
+    return {
+      baseAsset: group.base_asset_id,
+      multipleListingsOnVenue: !!group.multiple_listings_on_venue,
+      venues,
+      instruments,
+      routable: PERP_VENUES.every((v) => activeVenues.has(v)),
+    };
+  });
 }
 
 // ------------------------------------------------------------------ public Market Data API

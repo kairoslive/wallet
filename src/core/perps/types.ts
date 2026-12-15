@@ -1,3 +1,5 @@
+import type { Eip1193Request } from '../predictions/types';
+
 /** Execution venue token accepted by Kairos v3 `/v3/actions`, `/perp-portfolio`, and `/perp-orders`. */
 export type PerpVenue = 'hyperliquid_perps' | 'polymarket_perps';
 
@@ -273,4 +275,176 @@ export interface PerpTransfer {
   transactionHash?: string | null;
   withdrawalId?: string | null;
   reason?: string | null;
+}
+
+// ------------------------------------------------------------------ cross-venue perp routing
+
+export interface PerpInstrumentMatch {
+  baseAsset: string;
+  multipleListingsOnVenue: boolean;
+  /** All venue names reported in the match group (including non-wallet venues like `kalshi_margin`). */
+  venues: string[];
+  /** Wallet-tradable instruments (`hyperliquid_perps` / `polymarket_perps`). */
+  instruments: PerpInstrument[];
+  /** True when both `hyperliquid_perps` and `polymarket_perps` have an active listing in this group. */
+  routable: boolean;
+}
+
+export interface PerpRouteQuoteInput {
+  asset: string;
+  side: PerpSide;
+  baseQuantity: string;
+}
+
+export interface PerpRouteQuoteLeg {
+  venue: PerpVenue;
+  native_instrument: string;
+  quote_asset: string;
+  book_time: string;
+  book_age_ms: number;
+  conversion_time: string;
+  usd_per_quote_unit: string;
+  gross_usd: string;
+  vwap_usd: string;
+  worst_price_usd: string;
+  taker_fee_usd: string | null;
+  net_notional_usd: string | null;
+}
+
+export interface PerpRouteQuote {
+  asset: string;
+  side: PerpSide;
+  base_quantity: string;
+  comparison_asset: string;
+  pricing: string;
+  best_venue: PerpVenue | null;
+  fee_basis: string;
+  best_venue_with_fees: PerpVenue | null;
+  book_time_gap_ms: number | null;
+  book_read_gap_ms: number | null;
+  quotes: PerpRouteQuoteLeg[];
+  excluded: [string, unknown][];
+}
+
+export interface PerpRouteQuoteResponse {
+  product: 'perpetual';
+  quote: PerpRouteQuote;
+}
+
+export interface PerpFundingEndpoint {
+  venue: string;
+  asset: string;
+}
+
+export interface PerpFundingBudget {
+  source: PerpFundingEndpoint;
+  maxDebit: string;
+  maxFeeUsd: string;
+  maxWaitMs: number;
+}
+
+export interface PerpRouteStartInput {
+  clientOrderId: string;
+  asset: string;
+  baseQuantity: string;
+  maxPricePerBase: string;
+  fundingPreview?: PerpFundingBudget;
+  funding?: PerpFundingBudget;
+}
+
+export interface PerpFundingMargin {
+  collateral_asset: string;
+  available: string;
+  required: string;
+  shortfall: string;
+  wallet: 'separate' | 'unified';
+}
+
+export interface PerpFundingForecast {
+  executable: false;
+  venue: PerpVenue;
+  asset: string;
+  side: PerpSide;
+  base_quantity: string;
+  comparison_asset: string;
+  all_in_per_base: string;
+  margin: PerpFundingMargin;
+  expires_at: string;
+}
+
+export interface PerpTopUpEstimate {
+  sourceDebit: string;
+  creditFloor: string;
+  feeUsd: string;
+  estimatedWaitMs: number;
+}
+
+export interface PerpRouteFundingCandidate {
+  forecast: PerpFundingForecast;
+  allInUsdPerBase: string;
+  topUp: PerpTopUpEstimate | null;
+  preparationStatus?: string;
+}
+
+export interface PerpRouteFundingPreview {
+  executable: false;
+  estimatedBestVenue: PerpVenue | null;
+  quotes: PerpRouteFundingCandidate[];
+}
+
+export interface PerpRouteActionStep {
+  id: string;
+  status: 'needs_signature' | 'working' | 'done' | 'failed';
+  type?: string;
+  clientOrderId: string;
+  selectedVenue: PerpVenue;
+  request: Eip1193Request | null;
+  chainId?: string | null;
+  description: string | null;
+  expiresAtMs?: number;
+  holdUntilMs?: number;
+  result: PerpOrderResult | null;
+  error: string | null;
+  errorCode?: string | null;
+}
+
+export interface PerpRouteFundingState {
+  from: PerpFundingEndpoint;
+  to: PerpFundingEndpoint;
+  transferId: string;
+  amountIn: string;
+  minimumReceived: string;
+  expiresAtMs: number;
+  prepared?: boolean;
+  creditVerified?: boolean;
+  orderRecheck?: 'passed' | 'refused';
+  transferStatus?: string;
+}
+
+export interface PerpRouteFundingStep {
+  id: string;
+  status: 'funding_required' | 'expired';
+  clientOrderId: string;
+  selectedVenue: PerpVenue;
+  funding: PerpRouteFundingState;
+  request?: Eip1193Request | null;
+  chainId?: string | null;
+  description?: string | null;
+  error?: string | null;
+  errorCode?: string | null;
+}
+
+export type PerpRouteStartResult = PerpRouteFundingPreview | PerpRouteFundingStep | PerpRouteActionStep;
+
+export interface PerpRouteVerifyContext {
+  wallet: string;
+  asset: string;
+  baseQuantity: string;
+  maxPricePerBase: string;
+  /** Caller's clientOrderId submitted to /perp-routes. */
+  clientOrderId: string;
+  partnerId: string;
+  /** Map of allowed execution instruments per venue (from instrument-matches) so Kairos cannot switch to a different asset. */
+  allowedInstruments: Partial<Record<PerpVenue, string[]>>;
+  now?: number;
 }

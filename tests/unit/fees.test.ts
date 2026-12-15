@@ -1226,13 +1226,14 @@ const reviewOf = (o: Partial<FeeReview> = {}): FeeReview => ({
 
 describe('WalletService pays fees right after a trade', () => {
   it('pays what the fill booked with one signature, and follows it until it confirms', async () => {
-    const service = await trading();
+    const doc = batchDoc();
+    const service = await trading({ settlement: () => polySettlement({}, doc) });
     await expect(service.predictionOrder(service.accountId, BUY)).resolves.toEqual(placed);
     // Nobody asks for it: the trade returned, and the fee payment runs beside it.
     await service.feesSettled();
     expect(service.answers()).toHaveLength(1);
     expect(Object.keys(service.answers()[0].body!)).toEqual(['wallet', 'signature']);
-    expect(await recoverBatch(batchDoc(), service.answers()[0].body!.signature as Hex)).toBe(USER);
+    expect(await recoverBatch(doc, service.answers()[0].body!.signature as Hex)).toBe(USER);
     expect(service.k).toMatchObject({ owed: 0n, opened: 1, settlement: { status: 'confirmed' } });
     await expect(service.predictionFees(service.accountId)).resolves.toMatchObject({
       venues: [{ owedRaw: '0', auto: undefined }],
