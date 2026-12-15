@@ -618,7 +618,8 @@ export function verifyRoutePlan(route: WalletRoute | undefined, ctx: { route: Ro
         fail('the plan has an invalid leg');
       }
       const floor = ctx.route.minPrice ?? 0;
-      if (effective < floor - 1e-6 || price < floor - 1e-6) {
+      const netLimit = price - feePerShare(market.fee, price);
+      if (effective < floor - 1e-6 || netLimit < floor - 1e-6) {
         fail('a leg sells below the price floor you confirmed');
       }
     } else {

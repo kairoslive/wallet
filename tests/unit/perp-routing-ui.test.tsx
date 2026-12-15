@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     perpRouteQuote: vi.fn(),
     perpPrepareRoutedBuy: vi.fn(),
     perpExecuteRoutedBuy: vi.fn(),
+    perpRoutedBuyStatus: vi.fn(),
   },
   toast: vi.fn(),
   executionUrl: 'https://staging-execution.kairos.trade',
@@ -41,6 +42,7 @@ vi.mock('../../src/ui/components/usePerpStream', () => ({
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.clearAllMocks();
   mocks.executionUrl = KAIROS_ENVIRONMENTS.staging.kairosExecutionUrl;
 });
@@ -144,6 +146,30 @@ describe('PerpMarket cross-venue compare & staging Smart Route UI', () => {
     fireEvent.click(screen.getByTestId('perp-route-confirm'));
     await waitFor(() => expect(mocks.api.perpExecuteRoutedBuy).toHaveBeenCalledWith('acct-1', 'prep-1'));
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining('Routed Long BTC via Polymarket Perps'));
+  });
+
+  it('reconciles a lost submission by action ID across popup opens without another buy', async () => {
+    setupMocks();
+    const id = '01945000-0000-8000-8000-000000004b50';
+    mocks.api.perpExecuteRoutedBuy.mockRejectedValueOnce(new Error('response lost'));
+    mocks.api.perpRoutedBuyStatus
+      .mockResolvedValueOnce({ id, status: 'working' })
+      .mockResolvedValueOnce({ id, status: 'done', selectedVenue: 'polymarket_perps', result: { status: 'filled' } });
+    const view = render(<PerpMarket />);
+    fireEvent.click(await screen.findByTestId('perp-smart-route-toggle'));
+    fireEvent.change(screen.getByLabelText(/Size \(BTC\)/), { target: { value: '0.001' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Smart Route (BTC)' }));
+    fireEvent.click(await screen.findByTestId('perp-route-confirm'));
+    await screen.findByText('Check order status');
+    expect(mocks.api.perpRoutedBuyStatus).toHaveBeenCalledWith('acct-1', id);
+    view.unmount();
+    render(<PerpMarket />);
+    fireEvent.click(await screen.findByTestId('perp-smart-route-toggle'));
+    expect(screen.queryByText(/Preview Smart Route/)).toBeNull();
+    fireEvent.click(screen.getByText('Check order status'));
+    await screen.findByText(/Preview Smart Route/);
+    expect(mocks.api.perpExecuteRoutedBuy).toHaveBeenCalledTimes(1);
+    expect(mocks.api.perpPrepareRoutedBuy).toHaveBeenCalledTimes(1);
   });
 
   it('discards a preview received after the size changed', async () => {

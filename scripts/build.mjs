@@ -53,7 +53,7 @@ if (watch) {
     root,
     configFile: resolve(root, 'vite.config.ts'),
     define: flags,
-    build: { outDir: dist, watch: {}, minify: false },
+    build: { copyPublicDir: false, outDir: dist, watch: {}, minify: false },
   });
 } else {
   await Promise.all(entries.map((e) => esbuild({ ...common, ...e })));
@@ -61,7 +61,7 @@ if (watch) {
     root,
     configFile: resolve(root, 'vite.config.ts'),
     define: flags,
-    build: { outDir: dist },
+    build: { copyPublicDir: false, outDir: dist },
     logLevel: 'warn',
   });
   console.log(`Built extension into ${dist}/`);

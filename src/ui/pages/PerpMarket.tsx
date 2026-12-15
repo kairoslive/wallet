@@ -88,6 +88,7 @@ export function PerpMarket() {
   const [smartRoute, setSmartRoute] = useState(false);
   const [routeReview, setRouteReview] = useState<{
     id: string;
+    actionId: string;
     selectedVenue: PerpVenue;
     instrument: string;
     baseQuantity: string;
@@ -100,6 +101,11 @@ export function PerpMarket() {
 
   const ticketRevision = useRef(0);
   const accountId = account?.id;
+  // Keep the action through popup closes. A fresh client order ID could duplicate a lost fill.
+  const pendingKey = stagingRouting && accountId ? `perp-route:${accountId}:${baseAsset}` : undefined;
+  const [checking, setChecking] = useState(false);
+  const pendingId = pendingKey && localStorage.getItem(pendingKey);
+  const needsStatus = !!pendingId && side === 'buy' && !reduceOnly;
   const canSmartRoute = stagingRouting && !!match?.routable && side === 'buy' && orderType === 'market' && !reduceOnly;
   const useSmartRoute = canSmartRoute && smartRoute;
 
@@ -251,7 +257,7 @@ export function PerpMarket() {
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!account || submitting || confirmingRoute || routeReview) return;
+    if (!account || submitting || confirmingRoute || routeReview || needsStatus) return;
     setSubmitError(undefined);
     setFeeBlock(undefined);
     setShortfalls(undefined);
@@ -331,22 +337,51 @@ export function PerpMarket() {
     }
   };
 
+  async function checkRoute(key: string, actionId: string) {
+    if (!account || checking) return;
+    setChecking(true);
+    try {
+      const step = await api.perpRoutedBuyStatus(account.id, actionId);
+      if (step.id !== actionId || (step.status !== 'done' && step.status !== 'failed')) {
+        setSubmitError('Order outcome pending. Check status again before placing another buy.');
+        return;
+      }
+      if (localStorage.getItem(key) !== actionId) return;
+      localStorage.removeItem(key);
+      setQuantity('');
+      if (step.status === 'failed') setSubmitError(step.error || 'The routed buy failed.');
+      else {
+        setSubmitError(undefined);
+        toast(`Routed buy via ${perpVenueLabel(step.selectedVenue)} · ${step.result?.status ?? 'completed'}`);
+      }
+      void loadData();
+    } catch {
+      setSubmitError('Could not confirm the previous order. Check its status again.');
+    } finally {
+      setChecking(false);
+    }
+  }
+
   const handleConfirmRoutedBuy = async () => {
+    if (!pendingKey || localStorage.getItem(pendingKey)) return;
     if (!account || !routeReview || confirmingRoute || !useSmartRoute || Date.now() >= routeReview.expiresAtMs) return;
     setConfirmingRoute(true);
     setSubmitError(undefined);
     setFeeBlock(undefined);
     try {
+      localStorage.setItem(pendingKey, routeReview.actionId);
       const res = await api.perpExecuteRoutedBuy(account.id, routeReview.id);
+      localStorage.removeItem(pendingKey);
       toast(`Routed Long ${baseAsset} via ${perpVenueLabel(routeReview.selectedVenue)}: ${res.status}`);
       setRouteReview(undefined);
       setQuantity('');
       void loadData();
     } catch (err) {
       if (err instanceof PredictionOrderError && err.code === 'FEE_SETTLEMENT_REQUIRED') {
+        localStorage.removeItem(pendingKey);
         setFeeBlock(err);
       } else {
-        setSubmitError((err as Error).message);
+        await checkRoute(pendingKey, routeReview.actionId);
       }
       setRouteReview(undefined);
     } finally {
@@ -746,7 +781,16 @@ export function PerpMarket() {
                 </div>
               )}
 
-              {!routeReview && (
+              {needsStatus && pendingKey && pendingId && !confirmingRoute && (
+                <div className="notice stack">
+                  <span>A previous routed buy may have filled. Check it before buying again.</span>
+                  <small style={{ overflowWrap: 'anywhere' }}>Action {pendingId}</small>
+                  <Button type="button" loading={checking} onClick={() => void checkRoute(pendingKey, pendingId)}>
+                    Check order status
+                  </Button>
+                </div>
+              )}
+              {!routeReview && !needsStatus && (
                 <Button type="submit" block loading={submitting} disabled={!quantity}>
                   {useSmartRoute ? `Preview Smart Route (${baseAsset})` : side === 'buy' ? `Long ${symbol}` : `Short ${symbol}`}
                 </Button>

@@ -634,6 +634,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
         return Response.json({
           market_id: '88',
           condition_id: '0xpfsor',
+          raw: { fee_rate_bps: 200 },
           status: 'open',
           tick_size: 0.01,
           outcomes: [
@@ -1073,7 +1074,6 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
         { key: '99', price: 0.62, size: 30 },
         { key: 'predictfun:88', price: 0.58, size: 20 },
       ],
-      minPrice: 0.55,
       shares: 50,
     };
     const prepared = await service.predictionPrepareRoutedSell(accountId, req);
@@ -1087,6 +1087,8 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
     );
     expect((startCall?.body as { action?: { side?: string } }).action?.side).toBe('sell');
 
+    // 58¢ gross less 2% of min(58¢, 42¢) is 57.16¢ net.
+    expect(startCall?.body).toMatchObject({ action: { maxPrice: '0.5716' } });
     const exec = await service.predictionExecuteRoutedSell(accountId, prepared.id);
     expect(exec.side).toBe('sell');
     expect(exec.filled).toBe(50);

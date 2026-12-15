@@ -3870,7 +3870,10 @@ export class WalletService {
       );
       for (const result of results) if (result.status === 'fulfilled' && result.value) routeMarkets.push(result.value);
     }
-    const minFloor = req.minPrice ?? Math.min(...legs.map((l) => l.price));
+    // The ticket supplies gross venue limits. Kairos applies the sell floor after venue fees.
+    const netFloor = req.minPrice ?? Math.min(...legs.map((l) => l.price - feePerShare(l.market.fee, l.price)));
+    if (!(netFloor >= 0 && netFloor <= 1)) throw new Error('Invalid net sell floor');
+    const minFloor = Math.ceil(netFloor * 1_000_000) / 1_000_000;
     const sharesCap = req.shares;
     const ctx: RouteContext = {
       side: 'sell',
@@ -3892,7 +3895,7 @@ export class WalletService {
       outcome: sideOf ? (sideOf === 'yes' ? 'Yes' : 'No') : primaryToken.outcome,
       side: 'sell',
       size: String(floorTo(req.shares, 0.01)),
-      ...(minFloor > 0 ? { maxPrice: String(Math.max(0.000001, Math.floor(minFloor * 1_000_000) / 1_000_000)) } : {}),
+      ...(minFloor > 0 ? { maxPrice: String(minFloor) } : {}),
       slippageCents: req.slippageCents,
       timeInForce: 'FAK',
       clientOrderId: orderId(),

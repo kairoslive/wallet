@@ -1547,12 +1547,10 @@ function RoutedSellSheet({
 }) {
   const [frozen] = useState(orders);
   const totalShares = frozen.reduce((sum, o) => sum + o.size, 0);
-  const minFloor = Math.min(...frozen.map((o) => o.price));
   const [request] = useState<RoutedSellRequest>(() => ({
     marketId: market.marketId,
     outcome,
     legs: frozen.map((o) => ({ key: o.key, price: o.price, size: o.size })),
-    minPrice: minFloor,
     shares: totalShares,
     slippageCents: 5,
   }));
