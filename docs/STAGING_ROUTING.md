@@ -12,15 +12,22 @@ Run `pnpm build:staging` and load `dist-staging` as an unpacked extension in a s
 
 ### Cross-venue buys with Auto-bridge
 
-On a linked prediction market choose **Buy → Market → Buy across venues · Auto-bridge**. Enter shares and a maximum price per delivered share in dollars. The price limit includes venue fees, estimated gas and bridge costs. The SOR fee is separate.
+On a linked prediction market **Buy → Market** defaults to **Auto-bridge**. Enter a dollar amount. The ticket sizes whole hundredths of a share using the best fee-adjusted ask plus 5¢, capped at $1, rounded down to stay within the amount. **Prefunded only** opts into the previous local estimate and routed order flow. The price limit includes venue fees, estimated gas and bridge costs. The SOR fee is separate.
 
-- Set a bridge cap for each eligible donor. Blank means off. Local balances remain spendable. Polymarket deposit-wallet pUSD and Hyperliquid spot USDC are gasless. Direct Polygon wallets need a POL cap and Predict.fun USDT needs a BNB cap. The default 100 bps bridge slippage is 1%.
-- **Preview route** requests a funded route quote. **Prepare for review** uses `POST /v3/trade-plans/routed` with a new idempotency key. Prices and allocation can change between these steps. A route that uses local funds alone may win. To test bridging, look for an actual transfer and a source debit in the prepared leg.
+- A current signed session permits a read-only quote after typing stops. Otherwise select **Preview** to sign in. Check the venue rows for best ask, size at that price, fee-adjusted price, wallet balance and any exclusions. Discover counts executable listings, independently of wallet readiness.
+- **Edit limits** lets you change each source. Ready balances default to the lesser of available collateral and the ticket amount. Default gas ceilings are 0.0005 BNB or 0.05 POL for direct wallets. A cap limits each source, while the overall order stays within the ticket. Blank means off. Local balances remain spendable. Polymarket deposit-wallet pUSD and Hyperliquid spot USDC are gasless. Direct Polygon wallets need a POL cap and Predict.fun USDT needs a BNB cap. The default 100 bps bridge slippage is 1%.
+- **Review** opens the quote. After editing, **Preview route** requests a new funded quote. **Prepare for review** uses `POST /v3/trade-plans/routed` with a new idempotency key. Prices and allocation can change between these steps. A route that uses local funds alone may win. To test bridging, look for an actual transfer and a source debit in the prepared leg.
 - Check the order quantities, source debits, minimum arrivals, gas and separate fee. For gasless pUSD, Kairos supplies the one-time Relay address. The wallet checks the transfer amount and displays the address but cannot verify its owner independently. Only proceed if you trust that destination.
 - **Confirm ready orders** commits the displayed ready plans. For client-funded routes, use **Check status** and review each wallet transaction in sequence. A waiting leg requires another review once the earlier funding settles. Reopen Auto-bridge for the same account and market after an interruption. Status checks reuse the original body and key. They never send a transaction.
 - A completed plan means the venue accepted the order. Check fills and balances on each venue. A bridge can settle even if the trade expires. A partial sequence can leave an approval or unspent collateral. Keep the extension installed and retain the route ID until reconciled.
 
 Auto-bridging is staging-only. It does not apply to sells, resting orders, the separate **Buy with USDC** ticket or perpetual futures.
+
+### Diagnosing a missing venue
+
+The staging router omits a venue before comparing prices if that execution endpoint is unavailable. A wallet setup error, missing balance and missing order book produce different notes. Record UTC time, market link, side, budget, funding options, partner, eligible venues and the returned notes. Compare read-only previews from two signed-in wallets at the same time. Never share session tokens. Compare the execution host and its venue availability at the same timestamp before attributing a difference to pricing.
+
+On December 16, 2026, two public staging status reads with a placeholder address and wallet-pilot headers at 02:24 and 02:27 UTC included Predict.fun. Staging planning logs at 02:28–02:29 UTC showed two-leg allocations on two hosts, including three markets with only Polymarket and Predict.fun executable. These were plans, not evidence of fills. The sampled logs did not identify why Capitals or Clemson routed to Polygon.
 
 ## Perpetual futures
 

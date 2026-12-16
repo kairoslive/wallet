@@ -10,6 +10,7 @@ import type {
   MatchedMarket,
 } from '../../core/predictions/discover';
 import { catalogTradeTarget } from '../../core/predictions/discover';
+import { STAGING_BUILD } from '../../shared/build';
 import { VENUES } from '../../core/predictions/venues';
 import { Icon } from '../components/Icon';
 import { Button, Empty, ErrorNote, Field, Screen, Sheet, Toggle, TopBar } from '../components/ui';
@@ -608,6 +609,16 @@ export function PredictDiscoverMarket() {
             <div className="small muted" data-testid="catalog-listings">
               {venueCount(market.venues.length)} · {market.venues.filter((v) => v.open && v.executable).length} trading
             </div>
+            {STAGING_BUILD && (
+              <div className="small muted">
+                {market.venues.map((v) => (
+                  <div key={v.exchange_id}>
+                    {v.exchange_id} · {!v.open ? 'Closed' : v.executable ? 'Open for routing' : 'Listed only'}
+                  </div>
+                ))}
+                Wallet setup, balances and execution availability are checked separately.
+              </div>
+            )}
           </>
         )}
       </div>

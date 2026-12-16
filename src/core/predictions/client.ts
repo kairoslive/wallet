@@ -1,4 +1,4 @@
-import { getJson, joinUrl, type Fetch } from '../http';
+import { getJson, joinUrl, HttpError, type Fetch } from '../http';
 import type { ComboPosition } from './combos';
 import type {
   Action,
@@ -467,7 +467,12 @@ export async function previewRoute(
       body: JSON.stringify(input),
     },
     fetchFn,
-  ).catch((e) => explainReadError('this route quote', e));
+  ).catch((e) => {
+    const notes = e instanceof HttpError ? (e.body as { route?: WalletRoute } | undefined)?.route?.notes : undefined;
+    if (e instanceof HttpError && e.status === 422 && Array.isArray(notes) && notes.length)
+      throw new Error([e.message, ...notes].join(' '));
+    return explainReadError('this route quote', e);
+  });
 }
 
 export async function getCombos(cfg: KairosConfig, wallet: string, token: string, fetchFn?: Fetch): Promise<ComboPosition[]> {

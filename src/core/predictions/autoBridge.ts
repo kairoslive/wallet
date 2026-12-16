@@ -54,7 +54,9 @@ export type BridgeRecord = {
   txs: Record<string, Hex>;
 };
 export type BridgeCommand =
-  { kind: 'quote' | 'prepare'; input: BridgeInput } | { kind: 'resume' | 'dismiss' } | { kind: 'confirm'; review: string };
+  | { kind: 'indicative' | 'quote' | 'prepare'; input: BridgeInput }
+  | { kind: 'resume' | 'dismiss' }
+  | { kind: 'confirm'; review: string };
 export type BridgeView = {
   outcome: string;
   route: WalletRoute;
@@ -108,6 +110,7 @@ export function validateQuote(route: WalletRoute, input: BridgeInput, ctx: Route
     'missing active second-best SOR fee',
   );
   const f = route.funding;
+  if (!f) throw new Error(['No eligible bridge source. Check venue setup and balances.', ...(route.notes ?? [])].join(' '));
   const delivered = route.legs.reduce((sum, l) => sum + Number(l.delivered ?? l.size), 0);
   check(
     f &&

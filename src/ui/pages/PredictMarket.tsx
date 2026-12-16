@@ -192,6 +192,8 @@ function MarketScreen() {
           )}
         </div>
         <TradePanel
+          listings={link?.markets.map((m) => m.venue) ?? []}
+          checkingLinks={checkingLinks || !!linkError}
           linkStatus={
             checkingLinks
               ? 'Checking linked venues…'
@@ -526,6 +528,8 @@ function routeVenues(side: MarketSide, status: TradingStatus | undefined): Route
 }
 
 function TradePanel({
+  listings,
+  checkingLinks,
   linkStatus,
   market,
   sides,
@@ -536,6 +540,8 @@ function TradePanel({
   pick,
   sellRequest,
 }: {
+  listings: Venue[];
+  checkingLinks: boolean;
   linkStatus: string;
   market: MarketDetail;
   sides: MarketSide[];
@@ -750,6 +756,10 @@ function TradePanel({
 
   const shown = plan?.legs.length ? plan : quote;
   const linked = (sideData?.venues.length ?? 0) > 1;
+  const [localOnly, setLocalOnly] = useState<string>();
+  const ticketKey = JSON.stringify([accountId, market.marketId, outcome]);
+  const smartBuy = STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && (listings.length > 1 || checkingLinks);
+  const useFunded = smartBuy && localOnly !== ticketKey;
   const legCount = shown?.legs.filter((leg) => leg.shares > 0).length ?? 0;
   const sellProceeds = sellLegs?.reduce((s, l) => s + l.proceeds, 0) ?? 0;
   const sellShares = sellLegs?.reduce((s, l) => s + l.shares, 0) ?? 0;
@@ -898,115 +908,135 @@ function TradePanel({
         </div>
       )}
 
-      {/* The estimate updates in place as the books move; nothing jumps. */}
-      {amt > 0 && !problem && (
-        <div className="trade-summary" data-testid="trade-summary">
-          {side === 'buy' && kind === 'market' && shown && shown.legs.length > 0 && (
-            <>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <span>Pays if {outcome} wins</span>
-                <span className="trade-win num">{usd(shown.shares)}</span>
-              </div>
-              <div className="small muted num">
-                {fmtShares(shown.shares)} shares · avg {cents(shown.avgPrice)} incl. fees · cost {usd(shown.spend)}
-              </div>
-              {linked && (
-                <button
-                  type="button"
-                  className="route-chip"
-                  onClick={() => setShowRoute(!showRoute)}
-                  aria-expanded={showRoute}
-                  data-testid="route-chip"
-                >
-                  <Icon name="route" size={14} />
-                  {legCount > 1 ? `Best price across ${legCount} markets` : 'Routing & price limits'}
-                  {single && plan && plan.shares - single.shares >= 0.01 && (
-                    <span className="pos"> · +{fmtShares(plan.shares - single.shares)} shares</span>
-                  )}
-                </button>
-              )}
-              {showRoute && (
-                <>
-                  <RouteBreakdown plan={shown} />
-                  <label className="route-slippage small muted">
-                    Max price movement from best offer
-                    <select className="select" value={buySlippage} onChange={(e) => setBuySlippage(Number(e.target.value))}>
-                      {[1, 3, 5, 10].map((value) => (
-                        <option key={value} value={value}>
-                          {value}¢
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </>
-              )}
-            </>
-          )}
-          {side === 'sell' && kind === 'market' && sellLegs && sellLegs.length > 0 && (
-            <>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <span>You receive</span>
-                <span className="trade-win num">{usd(sellProceeds)}</span>
-              </div>
-              <div className="small muted num">
-                {fmtShares(sellShares)} shares · avg {cents(sellShares ? sellProceeds / sellShares : undefined)}
-              </div>
-            </>
-          )}
-          {kind === 'limit' && limitShares > 0 && (
-            <>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <span>{side === 'buy' ? `Pays if ${outcome} wins` : 'You receive'}</span>
-                <span className="trade-win num">{usd(side === 'buy' ? limitShares : limitShares * limitPrice)}</span>
-              </div>
-              <div className="small muted num">
-                {fmtShares(limitShares)} shares at {cents(limitPrice)}
-                {side === 'buy' ? ` · cost ${usd(limitShares * limitPrice)}` : ''}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-      <LiquidityNotices notices={notices} />
-      {problem && amount && <div className="small neg">{problem}</div>}
-      {needsFunds && (
-        <div className="notice">
-          Add funds to buy at {cents(quote!.avgPrice)}.{' '}
-          <button className="link-btn" onClick={() => setVenueOpen(quote?.legs.find((l) => l.shares > 0)?.venue ?? market.venue)}>
-            Add funds
+      {smartBuy && (
+        <div className="wallet-switch row" aria-label="Market buy routing">
+          <button type="button" aria-pressed={!!useFunded} onClick={() => setLocalOnly(undefined)}>
+            Auto-bridge
+          </button>
+          <button type="button" aria-pressed={!useFunded} onClick={() => setLocalOnly(ticketKey)}>
+            Prefunded only
           </button>
         </div>
       )}
-      {notReady ? (
-        <div className="notice">
-          {notReady}{' '}
-          {notReady === venueProblem && fixable && (
-            <button className="link-btn" onClick={() => setVenueOpen(market.venue)}>
-              {primaryVs?.next === 'setup' ? 'Set up' : 'Add funds'}
-            </button>
-          )}
-        </div>
-      ) : (
-        <Button
-          variant="dark"
-          block
-          className={`trade-cta ${toneOf(market, outcome)}`}
-          disabled={!ready}
-          onClick={() => setConfirming(true)}
-          data-testid="review-order"
-        >
-          {side === 'buy' ? `Buy ${outcome}` : `Sell ${outcome}`}
-        </Button>
-      )}
-      {STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && (
+      {useFunded && accountId ? (
         <AutoBridge
-          key={JSON.stringify([accountId, market.marketId, outcome])}
+          key={ticketKey}
           accountId={accountId}
           marketId={market.marketId}
           title={market.title}
           outcome={outcome}
+          ticket={{ amount, venues: rvs, listings, status }}
           unavailable={market.status !== 'open' ? 'This market is closed.' : linked ? undefined : linkStatus}
         />
+      ) : (
+        <>
+          {/* The estimate updates in place as the books move; nothing jumps. */}
+          {amt > 0 && !problem && (
+            <div className="trade-summary" data-testid="trade-summary">
+              {side === 'buy' && kind === 'market' && shown && shown.legs.length > 0 && (
+                <>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+                    <span>Pays if {outcome} wins</span>
+                    <span className="trade-win num">{usd(shown.shares)}</span>
+                  </div>
+                  <div className="small muted num">
+                    {fmtShares(shown.shares)} shares · avg {cents(shown.avgPrice)} incl. fees · cost {usd(shown.spend)}
+                  </div>
+                  {linked && (
+                    <button
+                      type="button"
+                      className="route-chip"
+                      onClick={() => setShowRoute(!showRoute)}
+                      aria-expanded={showRoute}
+                      data-testid="route-chip"
+                    >
+                      <Icon name="route" size={14} />
+                      {legCount > 1 ? `Best price across ${legCount} markets` : 'Routing & price limits'}
+                      {single && plan && plan.shares - single.shares >= 0.01 && (
+                        <span className="pos"> · +{fmtShares(plan.shares - single.shares)} shares</span>
+                      )}
+                    </button>
+                  )}
+                  {showRoute && (
+                    <>
+                      <RouteBreakdown plan={shown} />
+                      <label className="route-slippage small muted">
+                        Max price movement from best offer
+                        <select className="select" value={buySlippage} onChange={(e) => setBuySlippage(Number(e.target.value))}>
+                          {[1, 3, 5, 10].map((value) => (
+                            <option key={value} value={value}>
+                              {value}¢
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
+                </>
+              )}
+              {side === 'sell' && kind === 'market' && sellLegs && sellLegs.length > 0 && (
+                <>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+                    <span>You receive</span>
+                    <span className="trade-win num">{usd(sellProceeds)}</span>
+                  </div>
+                  <div className="small muted num">
+                    {fmtShares(sellShares)} shares · avg {cents(sellShares ? sellProceeds / sellShares : undefined)}
+                  </div>
+                </>
+              )}
+              {kind === 'limit' && limitShares > 0 && (
+                <>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+                    <span>{side === 'buy' ? `Pays if ${outcome} wins` : 'You receive'}</span>
+                    <span className="trade-win num">{usd(side === 'buy' ? limitShares : limitShares * limitPrice)}</span>
+                  </div>
+                  <div className="small muted num">
+                    {fmtShares(limitShares)} shares at {cents(limitPrice)}
+                    {side === 'buy' ? ` · cost ${usd(limitShares * limitPrice)}` : ''}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          <LiquidityNotices notices={notices} />
+          {problem && amount && <div className="small neg">{problem}</div>}
+          {needsFunds && (
+            <div className="notice">
+              Add funds to buy at {cents(quote!.avgPrice)}.{' '}
+              <button
+                className="link-btn"
+                onClick={() => setVenueOpen(quote?.legs.find((l) => l.shares > 0)?.venue ?? market.venue)}
+              >
+                Add funds
+              </button>
+            </div>
+          )}
+          {notReady ? (
+            <div className="notice">
+              {notReady}{' '}
+              {notReady === venueProblem && fixable && (
+                <button className="link-btn" onClick={() => setVenueOpen(market.venue)}>
+                  {primaryVs?.next === 'setup' ? 'Set up' : 'Add funds'}
+                </button>
+              )}
+            </div>
+          ) : (
+            <Button
+              variant="dark"
+              block
+              className={`trade-cta ${toneOf(market, outcome)}`}
+              disabled={!ready}
+              onClick={() => setConfirming(true)}
+              data-testid="review-order"
+            >
+              {side === 'buy' ? `Buy ${outcome}` : `Sell ${outcome}`}
+            </Button>
+          )}
+          {STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && !smartBuy && (
+            <div className="small muted">Auto-bridge unavailable. {linkStatus}</div>
+          )}
+        </>
       )}
       {venueOpen && account && status && (
         <VenueSheet
