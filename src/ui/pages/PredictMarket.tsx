@@ -1,3 +1,5 @@
+import { STAGING_BUILD } from '../../shared/build';
+import { AutoBridge } from '../components/AutoBridge';
 import { PositionTools } from '../components/PositionTools';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { liquidityNotices, marketLimitPrice, walkBook, type LiquidityNotice } from '../../core/predictions/orderbook';
@@ -84,7 +86,7 @@ function MarketScreen() {
   const catalogToken = route.query.get('token');
   const { account } = useWallet();
   const { data: market, error } = useMarket(id);
-  const { data: link } = useLink(id);
+  const { data: link, loading: checkingLinks, error: linkError } = useLink(id);
   const venues = useMarketVenues(market, link);
   const [showBook, setShowBook] = useState(false);
   /** A price level clicked in the order book; `n` makes repeat clicks on the same level apply again. */
@@ -190,6 +192,15 @@ function MarketScreen() {
           )}
         </div>
         <TradePanel
+          linkStatus={
+            checkingLinks
+              ? 'Checking linked venues…'
+              : linkError
+                ? 'Could not load linked venues. Reopen the market to retry.'
+                : link?.markets.length
+                  ? 'No second open venue loaded for this outcome.'
+                  : 'This market has no linked venues.'
+          }
           market={market}
           outcome={outcome}
           setOutcome={setOutcome}
@@ -515,6 +526,7 @@ function routeVenues(side: MarketSide, status: TradingStatus | undefined): Route
 }
 
 function TradePanel({
+  linkStatus,
   market,
   sides,
   feed,
@@ -524,6 +536,7 @@ function TradePanel({
   pick,
   sellRequest,
 }: {
+  linkStatus: string;
   market: MarketDetail;
   sides: MarketSide[];
   feed: FeedStatus;
@@ -984,6 +997,16 @@ function TradePanel({
         >
           {side === 'buy' ? `Buy ${outcome}` : `Sell ${outcome}`}
         </Button>
+      )}
+      {STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && (
+        <AutoBridge
+          key={JSON.stringify([accountId, market.marketId, outcome])}
+          accountId={accountId}
+          marketId={market.marketId}
+          title={market.title}
+          outcome={outcome}
+          unavailable={market.status !== 'open' ? 'This market is closed.' : linked ? undefined : linkStatus}
+        />
       )}
       {venueOpen && account && status && (
         <VenueSheet

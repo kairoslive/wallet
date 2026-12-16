@@ -2821,9 +2821,20 @@ a,
 }
 
 .position-tools {
+  flex-shrink: 0;
   display: grid;
   gap: 10px;
   padding: 12px;
+}
+
+.position-tools > .row {
+  flex-wrap: wrap;
+}
+
+.position-tools > .row > .mini-btn {
+  flex: 1 0 auto;
+  justify-content: center;
+  white-space: nowrap;
 }
 
 .funded-order-fields {
@@ -3218,4 +3229,31 @@ h3 {
 .wallet-switch button[aria-selected='true'] {
   color: var(--ink);
   background: var(--surface-3);
+}
+
+.bridge-sheet {
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.bridge-sheet > * {
+  flex-shrink: 0;
+}
+.bridge-source {
+  display: flex;
+  gap: 10px;
+}
+.bridge-source .field {
+  flex: 1;
+  min-width: 0;
+}
+.bridge-leg {
+  display: grid;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  font-size: 13px;
+}
+.bridge-sheet .spread {
+  justify-content: space-between;
 }

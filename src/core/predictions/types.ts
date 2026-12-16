@@ -141,11 +141,7 @@ export interface WalletRouteFundingSource {
   maxGasCostRaw?: string;
 }
 
-export type WalletRouteFundingInput =
-  | WalletRouteFundingSource
-  | {
-      sources: WalletRouteFundingSource[];
-    };
+export type WalletRouteFundingInput = WalletRouteFundingSource | WalletRouteFundingSource[];
 
 /** Request body for `POST /v3/wallets/{address}/route-quote` (prediction markets). */
 export interface WalletRouteQuoteInput {
@@ -185,7 +181,22 @@ export interface WalletRoute {
   feeBillingScope?: FeeBillingScope;
   routeOrderId?: string;
   sorFeeEstimate?: SorFeeEstimate | null;
-  funding?: Record<string, unknown>;
+  funding?: {
+    sourceVenue: Venue;
+    secondSourceVenue?: Venue;
+    estimatedTradingCost: string;
+    estimatedCostIncludingBridge: string;
+    bridges: {
+      sourceVenue: Venue;
+      destinationVenue: Venue;
+      provider: string;
+      sourceDebit: string;
+      requiredArrival: string;
+      guaranteedArrival: string;
+      providerFeeUsd: string;
+      originGasUsd: string;
+    }[];
+  };
   legs: {
     venue: Venue;
     market: string;

@@ -1,3 +1,4 @@
+import * as bridge from '../predictions/autoBridge';
 import { STAGING_BUILD } from '../../shared/build';
 import { KAIROS_ENVIRONMENTS } from '../predictions/environments';
 import {
@@ -2103,7 +2104,7 @@ export class WalletService {
       status: (address) => http.get<WalletStatus>(`/v3/wallets/${encodeURIComponent(address)}`),
       request: async <T>(_wallet: string, method: 'GET' | 'POST', path: string, opts: RequestOptions = {}) => {
         const result = await this.kairosRead<T | undefined>(accountId, undefined, (_cfg, _wallet, token) =>
-          http.request<T>(method, path, { ...opts, headers: { authorization: `SIWE ${token}` } }),
+          http.request<T>(method, path, { ...opts, headers: { ...opts.headers, authorization: `SIWE ${token}` } }),
         );
         if (result === undefined) throw new PredictionNotSetUp();
         if (method === 'POST') checkResponse?.(result, path);
@@ -3807,6 +3808,157 @@ export class WalletService {
       plan: string;
     }
   >();
+
+  private readonly busyBridges = new Set<string>();
+
+  /** Only explicit confirmation may commit a leg or send an actionable wallet transaction. */
+  async predictionAutoBridge(
+    accountId: string,
+    marketId: string,
+    command: bridge.BridgeCommand,
+  ): Promise<bridge.BridgeView | null> {
+    if (!STAGING_BUILD) throw new Error('Auto-bridge is available in the staging wallet only.');
+    const cfg = await this.kairosConfig(),
+      acct = await this.predictionAccount(accountId);
+    const wallet = acct.evmAddress.toLowerCase();
+    const scope = 'autoBridge:' + bridge.digest([cfg.executionUrl, cfg.partnerId, accountId, wallet, marketId]);
+    if (this.busyBridges.has(scope)) throw new Error('A route request is already in progress.');
+    this.busyBridges.add(scope);
+    try {
+      let saved = await this.store.get<bridge.BridgeRecord>(scope);
+      if (command.kind === 'dismiss') {
+        if (saved?.attempted && !saved.finished) throw new Error('Check the pending route before starting another.');
+        await this.store.remove(scope);
+        return null;
+      }
+      if (!saved && command.kind === 'resume') return null;
+      if (saved && 'input' in command) throw new Error('Resume the existing route first.');
+      const input = 'input' in command ? command.input : saved?.body;
+      if (!input) throw new Error('Review a new route.');
+      const { size, maxPrice } = bridge.validateInput(input);
+      const shares = Number(size),
+        price = Number(maxPrice),
+        outcome = saved?.outcome ?? input.outcome;
+      const { ctx, action, linked, legs } = await this.resolveRoutedBuy(
+        {
+          marketId,
+          outcome,
+          shares,
+          maxPrice: price,
+          maxSpend: price * shares,
+          legs: [{ key: marketId, price: Math.min(price, 0.999999), size: shares }],
+        },
+        true,
+      );
+      if (command.kind !== 'resume' && legs[0].market.status !== 'open') throw new Error('This market is closed for trading.');
+      if (!linked || ctx.markets.length < 2) throw new Error('Refresh this market to load the linked venues.');
+      const quote = { market: action.market, outcome: action.outcome, size, maxPrice, funding: input.funding };
+      if (command.kind === 'quote') {
+        const route = await this.predictionRouteQuote(accountId, quote);
+        bridge.validateQuote(route, input, ctx);
+        return { route, outcome, body: quote, canDismiss: true, destinations: [] };
+      }
+      if (!saved) {
+        if (command.kind !== 'prepare') throw new Error('Review a new route.');
+        saved = {
+          body: {
+            ...quote,
+            wallet,
+            tradeSubmitBefore: wholeSecond(Date.now() + 240000)
+              .toISOString()
+              .replace('.000Z', 'Z'),
+          },
+          key: crypto.randomUUID(),
+          outcome,
+          pins: [],
+          attempted: false,
+          txs: {},
+        };
+        await this.store.set(scope, saved);
+      }
+      const record = saved;
+      bridge.check(
+        record.body.market === action.market && record.body.outcome === action.outcome && record.body.wallet === wallet,
+        'market mapping changed',
+      );
+      const sdk = this.predictionSdkContext(accountId, cfg);
+      const polygon =
+        ctx.markets.some((m) => m.venue === 'polymarket') || input.funding.some((f) => f.sourceChainId === '137')
+          ? await this.tradingWalletOf(cfg, wallet)
+          : wallet;
+      const refresh = async () => {
+        const result = await sdk.request<bridge.BridgeRoute>(wallet, 'POST', '/v3/trade-plans/routed', {
+          headers: { 'idempotency-key': record.key },
+          body: record.body,
+        });
+        const view = bridge.reviewRoute(record, result, ctx, cfg.partnerId, polygon);
+        record.finished = record.attempted && view.canDismiss;
+        await this.store.set(scope, record);
+        return view;
+      };
+      const view = await refresh();
+      if (command.kind !== 'confirm') return view;
+      bridge.check(view.review && view.review === command.review, 'route changed, refresh and review it again');
+      record.attempted = true;
+      record.finished = false;
+      await this.store.set(scope, record);
+      const client = new TradePlansClient(sdk);
+      for (const { plan: p } of view.prepared!.legs) {
+        if (!p || !bridge.canAdvance(p)) continue;
+        await this.rememberPredictionActivity(accountId, cfg, {
+          id: p.id,
+          kind: 'funded-buy',
+          market: p.order.market,
+          createdAt: Date.now(),
+        });
+        if (!p.execution.committed) {
+          const answers = [];
+          for (const r of p.requests.filter((r) => r.actionable && r.kind === 'signature')) {
+            const td = bridge.documentOf(r);
+            const types = { ...td.types };
+            delete types.EIP712Domain;
+            const signature = await evm.signTypedData(this.evmKey(acct), { ...td, types } as unknown as Parameters<
+              typeof evm.signTypedData
+            >[1]);
+            answers.push({ kind: 'signature' as const, requestId: r.id, signature });
+          }
+          if (Date.now() >= Date.parse(p.executeBefore)) throw new Error('This funding quote expired. Refresh the route.');
+          await client.execute(p.id, wallet, p.planHash, answers);
+          continue;
+        }
+        // One transaction per review. A lost RPC or report response can only re-report its original hash.
+        const r = p.requests.find((r) => r.actionable && r.kind === 'transaction')!;
+        const f = String(r.purpose) === 'second_funding' ? p.secondFunding! : p.funding!;
+        const network = await this.feeNetwork(f.sourceChainId === '56' ? 'predictfun' : 'polymarket');
+        const rpc = evm.publicClient(network);
+        const key = p.id + '/' + r.id;
+        let hash = record.txs[key];
+        if ((await rpc.getChainId()) !== Number(f.sourceChainId)) throw new Error('Wrong funding network.');
+        if (!hash) {
+          const tx = bridge.fundingTx(r);
+          if ((await rpc.getTransactionCount({ address: wallet as Hex, blockTag: 'pending' })) !== tx.nonce)
+            throw new Error('Funding nonce changed. Check your pending transactions.');
+          const raw = await evm.signTransaction(network, this.evmKey(acct), tx);
+          hash = keccak256(raw);
+          record.txs[key] = hash;
+          await this.store.set(scope, record);
+          if (!(Date.now() < Date.parse(f.fundingSubmitBefore))) throw new Error('Funding deadline passed.');
+          await rpc.sendRawTransaction({ serializedTransaction: raw });
+        } else if (!(await evm.txKnown(network, hash)))
+          throw new Error('Submission uncertain. Check transaction ' + hash + ' before continuing.');
+        const report = {
+          requestId: r.id,
+          requestHash: r.requestHash,
+          providerRequestId: r.externalSubmission!.requestId,
+          transactionHash: hash,
+        };
+        await client.report(p.id, wallet, p.planHash, [report]);
+      }
+      return await refresh();
+    } finally {
+      this.busyBridges.delete(scope);
+    }
+  }
 
   /**
    * Dry-run prediction-market smart order route preview (`POST /v3/wallets/{address}/route-quote`),

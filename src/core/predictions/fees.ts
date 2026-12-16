@@ -454,7 +454,7 @@ export interface BatchTypedData {
 }
 
 /** The deposit wallet's batch types; what's signed uses these, never the server's copy. */
-const BATCH_TYPES: BatchTypedData['types'] = {
+export const BATCH_TYPES: BatchTypedData['types'] = {
   Batch: [
     { name: 'wallet', type: 'address' },
     { name: 'nonce', type: 'uint256' },

@@ -59,6 +59,7 @@ export const WALLET_METHODS = [
   'predictionResolution',
   'predictionRules',
   'predictionRouteQuote',
+  'predictionAutoBridge',
   'predictionRoutedBuy',
   'predictionPrepareRoutedBuy',
   'predictionExecuteRoutedBuy',
