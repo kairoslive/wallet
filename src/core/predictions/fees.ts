@@ -172,6 +172,7 @@ export interface FeeAuto {
 }
 
 export interface FeeSummary {
+  unifiedAuto?: FeeAuto;
   venues: VenueFees[];
   /** Unified Enterprise SOR unpaid debt in micro-USD (`10^-6 USD`), when the partner/wallet uses SOR billing. */
   unifiedOwedMicroUsd?: string | null;

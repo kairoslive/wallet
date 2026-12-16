@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { recoverTypedDataAddress, stringToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { HttpError } from '../../src/core/http';
@@ -463,6 +463,9 @@ describe('verifyRoutePlan & verifyRoutedStep for routed sells', () => {
   });
 });
 
+const build = vi.hoisted(() => ({ STAGING_BUILD: true, BUILD_ID: 'test' }));
+vi.mock('../../src/shared/build', () => build);
+
 describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pilot mock)', () => {
   const host = 'staging-execution.kairos.trade';
   const siwe = [
@@ -485,11 +488,15 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
       sorEstimate?: SorFeeEstimate;
       unifiedOwedMicroUsd?: string;
       blockBuysWithUnifiedFee?: boolean;
+      legFeeBlock?: boolean;
+      delayedDebt?: boolean;
+      changedDebt?: boolean;
       blockPerpsWithUnifiedFee?: boolean;
       answerExpired?: boolean;
     } = {},
   ) {
     const requests: { method: string; url: string; headers: Record<string, string>; body: unknown }[] = [];
+    let feeReads = 0;
     let unifiedOwed = opts.unifiedOwedMicroUsd ?? '0';
     let settlement: FeeSettlement | null = null;
     const estimate = opts.sorEstimate ?? WALLET_PILOT_ESTIMATE;
@@ -593,7 +600,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
       if (u.pathname === '/v3/fees') {
         return Response.json({
           venues: [],
-          unifiedOwedMicroUsd: unifiedOwed,
+          unifiedOwedMicroUsd: opts.delayedDebt && feeReads++ === 0 ? '0' : unifiedOwed,
           availableRails: ['polygon:pusd', 'bsc:usdt', 'arbitrum:usdc', 'base:usdc'],
           ...(settlement ? { unifiedSettlement: settlement } : {}),
         });
@@ -602,7 +609,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
         if (BigInt(unifiedOwed) <= 0n) {
           return Response.json({ error: 'this wallet has no unpaid SOR fees' }, { status: 409 });
         }
-        settlement = unifiedSettlementFor(body.rail as DirectUnifiedFeeRail, unifiedOwed);
+        settlement = unifiedSettlementFor(body.rail as DirectUnifiedFeeRail, opts.changedDebt ? '2000000' : unifiedOwed);
         return Response.json(settlement);
       }
       if (u.pathname === `/v3/fees/settlements/${SETTLEMENT_ID}` && method === 'GET') {
@@ -672,6 +679,27 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
             },
             { status: 409 },
           );
+        }
+        if (opts.legFeeBlock && action.type === 'routedOrder') {
+          return Response.json({
+            id: 'blocked',
+            type: 'routedOrder',
+            status: 'failed',
+            result: {
+              routed: true,
+              placed: 0,
+              failed: 1,
+              legs: [
+                {
+                  venue: 'polymarket',
+                  market: 'polymarket:0xcondsor',
+                  size: '10',
+                  status: 'failed',
+                  error: 'unpaid trading fees must be settled before the next trade',
+                },
+              ],
+            },
+          });
         }
         if (opts.blockBuysWithUnifiedFee && action.type === 'routedOrder' && action.side !== 'sell') {
           return Response.json(
@@ -1024,7 +1052,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
     expect(sellQuote.sorFeeEstimate?.estimatedPartnerFeeUsd).toBe('0.000000');
   });
 
-  it('executes an uncapped (>10% notional) SOR routed buy and waits for the user to choose a settlement network', async () => {
+  it('executes an uncapped (>10% notional) SOR routed buy and automatically settles unified debt on Polygon', async () => {
     const { service, accountId, requests } = await sorEnv({
       sorEstimate: UNCAPPED_DEEP_SAVINGS_ESTIMATE,
       feeAutoTiming: { watchMs: [1], pollMs: 1, followMs: 50 },
@@ -1051,11 +1079,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
     expect(exec.sorFeeEstimate?.estimatedTotalFeeUsd).toBe('1.500500');
 
     await service.feesSettled();
-    expect(requests.some((r) => r.url.endsWith('/v3/fees/settlements'))).toBe(false);
-    const opened = await service.predictionFeeOpen(accountId, 'polygon:pusd');
-    if (opened.kind !== 'review') throw new Error('expected review');
-    const { id, amountRaw, treasury } = opened.review.settlement;
-    await service.predictionFeePay(accountId, { id, rail: 'polygon:pusd', amountRaw, treasury });
+    expect(requests.filter((r) => r.url.endsWith('/v3/fees/settlements'))).toHaveLength(1);
     const createCall = requests.find((r) => r.url.endsWith('/v3/fees/settlements') && r.method === 'POST');
     expect(createCall?.body).toEqual({ wallet: USER.toLowerCase(), rail: 'polygon:pusd' });
     const answerCall = requests.find((r) => r.url.endsWith(`/v3/fees/settlements/${SETTLEMENT_ID}/answer`));
@@ -1109,6 +1133,95 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
     expect(exec.filled).toBe(50);
     expect(exec.legs).toHaveLength(2);
     expect(exec.routeOrderId).toBe(ROUTE_ORDER_ID);
+  });
+
+  it.each([
+    { debt: '10000', changedDebt: false, answers: 1, opened: 1 },
+    { debt: '10000', changedDebt: true, answers: 0, opened: 1 },
+    { debt: '100000001', changedDebt: false, answers: 0, opened: 0 },
+    { debt: '-5', changedDebt: false, answers: 0, opened: 0 },
+  ])(
+    'handles delayed SOR balance $debt after a refused leg without repeating the trade (changed=$changedDebt)',
+    async ({ debt, changedDebt, answers, opened }) => {
+      const { service, accountId, requests } = await sorEnv({
+        unifiedOwedMicroUsd: debt,
+        legFeeBlock: true,
+        changedDebt,
+        delayedDebt: true,
+        feeAutoTiming: { watchMs: [1, 1], pollMs: 1, followMs: 10 },
+      });
+      const result = await service.predictionPrepareRoutedBuy(accountId, {
+        marketId: '99',
+        outcome: 'Yes',
+        legs: [{ key: '99', price: 0.4, size: 100 }],
+        maxPrice: 0.45,
+        maxSpend: 45,
+        shares: 100,
+      });
+      expect(result.kind).toBe('failed');
+      await service.feesSettled();
+      expect(requests.filter((r) => r.url.endsWith('/v3/fees/settlements'))).toHaveLength(opened);
+      expect(requests.filter((r) => r.url.endsWith('/answer') && r.url.includes('/fees/'))).toHaveLength(answers);
+      expect(requests.filter((r) => (r.body as { action?: { type: string } })?.action?.type === 'routedOrder')).toHaveLength(1);
+    },
+  );
+
+  it('checks outstanding debt on return only with a current session and follows a single payment', async () => {
+    const { service, accountId, requests } = await sorEnv({
+      unifiedOwedMicroUsd: '21000',
+      feeAutoTiming: { watchMs: [1], pollMs: 1, followMs: 10 },
+    });
+    await service.predictionResumeFees(accountId);
+    expect(requests).toHaveLength(0);
+    await service.predictionFees(accountId);
+    expect(requests.some((r) => r.url.endsWith('/v3/fees/settlements'))).toBe(false);
+    await Promise.all([service.predictionResumeFees(accountId), service.predictionResumeFees(accountId)]);
+    await service.feesSettled();
+    expect(requests.filter((r) => r.url.endsWith('/v3/fees/settlements'))).toHaveLength(1);
+    expect((await service.predictionFees(accountId)).unifiedOwedMicroUsd).toBe('0');
+  });
+
+  it.each(['10000000000000', '500000000000001'])(
+    'uses available BNB collateral only within its gas limit (%s wei)',
+    async (gasMaxWei) => {
+      const { service, accountId } = await sorEnv({
+        polyNext: 'setup',
+        unifiedOwedMicroUsd: '21000',
+        feeAutoTiming: { watchMs: [], pollMs: 1, followMs: 10 },
+      });
+      await service.predictionFees(accountId);
+      const settlement = unifiedSettlementFor('bsc:usdt', '21000');
+      const open = vi.spyOn(service, 'predictionFeeOpen').mockResolvedValue({
+        kind: 'review',
+        review: { settlement, kind: 'transaction', resuming: false, gasBalanceWei: '1000000000000000', gasMaxWei },
+      });
+      const pay = vi.spyOn(service, 'predictionFeePay').mockResolvedValue({ ...settlement, status: 'confirmed' });
+      await service.predictionResumeFees(accountId);
+      await service.feesSettled();
+      expect(open).toHaveBeenCalledExactlyOnceWith(accountId, 'bsc:usdt');
+      if (BigInt(gasMaxWei) > 500000000000000n) expect(pay).not.toHaveBeenCalled();
+      else
+        expect(pay).toHaveBeenCalledExactlyOnceWith(
+          accountId,
+          expect.objectContaining({ rail: 'bsc:usdt', amountRaw: '21000000000000000', gasMaxWei }),
+        );
+    },
+  );
+
+  it('keeps the regular build from automatically paying unified debt even with staging URLs', async () => {
+    build.STAGING_BUILD = false;
+    try {
+      const { service, accountId, requests } = await sorEnv({
+        unifiedOwedMicroUsd: '21000',
+        feeAutoTiming: { watchMs: [1], pollMs: 1, followMs: 10 },
+      });
+      await service.predictionFees(accountId);
+      await service.predictionResumeFees(accountId);
+      await service.feesSettled();
+      expect(requests.some((r) => r.url.endsWith('/v3/fees/settlements'))).toBe(false);
+    } finally {
+      build.STAGING_BUILD = true;
+    }
   });
 
   it('surfaces unified 409 FEE_SETTLEMENT_REQUIRED on routed buys and perps actions, and handles expired unified answers', async () => {

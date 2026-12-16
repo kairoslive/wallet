@@ -413,8 +413,11 @@ describe('auto-bridge', () => {
         throw new Error('lost execute response');
       },
     );
+    const feeCheck = vi.fn().mockResolvedValue({ venues: [] });
     const worker = () =>
-      Object.assign(new WalletService({ store }), {
+      Object.assign(new WalletService({ store, autoSettleFees: { watchMs: [], pollMs: 1, followMs: 10 } }), {
+        isUnlocked: () => true,
+        predictionFees: feeCheck,
         kairosConfig: async () => ({ partnerId: partner, executionUrl: audience }),
         predictionAccount: async () => ({ evmAddress: wallet }),
         resolveRoutedBuy: async () => ({
@@ -428,7 +431,11 @@ describe('auto-bridge', () => {
       }) as unknown as WalletService;
     const first = await worker().predictionAutoBridge('a', market, { kind: 'prepare', input });
     const confirm = { kind: 'confirm' as const, review: first!.review! };
-    await expect(worker().predictionAutoBridge('a', market, confirm)).rejects.toThrow(/lost execute/);
+    expect(feeCheck).not.toHaveBeenCalled();
+    const committing = worker();
+    await expect(committing.predictionAutoBridge('a', market, confirm)).rejects.toThrow(/lost execute/);
+    await committing.feesSettled();
+    expect(feeCheck).toHaveBeenCalledExactlyOnceWith('a');
     await expect(worker().predictionAutoBridge('a', market, { kind: 'resume' })).resolves.toMatchObject({
       review: undefined,
       canDismiss: false,

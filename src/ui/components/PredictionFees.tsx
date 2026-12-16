@@ -1,3 +1,4 @@
+import { STAGING_BUILD } from '../../shared/build';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { formatAmount, formatUnits, shortAddress } from '../../core/format';
 import {
@@ -493,7 +494,7 @@ export function FeeBlockedNotice({
 }) {
   const fee: FeeBlock = error.fee ?? {};
   const isUnified = !!fee.unified;
-  const feesQuery = useFees(isUnified ? accountId : undefined);
+  const feesQuery = useFees(isUnified ? accountId : undefined, STAGING_BUILD ? { refreshMs: 3000, ttl: 0 } : undefined);
   const directRails = (feesQuery.data?.availableRails ?? []).filter(isDirectUnifiedFeeRail);
   const rails: DirectUnifiedFeeRail[] = directRails;
   const settlement = feesQuery.data?.unifiedSettlement;
@@ -525,13 +526,28 @@ export function FeeBlockedNotice({
   const backstop = isUnified
     ? !!fee.thresholdMicroUsd && BigInt(fee.thresholdMicroUsd) >= BigInt(MAX_FEE_DEBT_USD) * 1_000_000n
     : !!rail && !!fee.thresholdRaw && BigInt(fee.thresholdRaw) >= BigInt(MAX_FEE_DEBT_USD) * 10n ** BigInt(rail.decimals);
-  // Only legacy venue payments may run automatically.
+  // The worker owns automatic SOR payments. Only legacy fees use the inline payment flow.
   const cooldownKey = venue;
   const [eligible] = useState(() => !!cooldownKey && autoSettleAllowed(accountId, cooldownKey));
   const auto = !!cooldownKey && eligible;
   useEffect(() => {
     if (auto && cooldownKey) markAutoSettled(accountId, cooldownKey);
   }, [auto, accountId, cooldownKey]);
+  if (STAGING_BUILD && isUnified) {
+    const summary = feesQuery.data;
+    const cleared = summary?.unifiedOwedMicroUsd != null && BigInt(summary.unifiedOwedMicroUsd) <= 0n && !openUnifiedRail;
+    return (
+      <div className="notice" role="status" data-testid="fee-blocked">
+        {feesQuery.error ||
+          (cleared
+            ? 'Fees settled. Request a fresh quote.'
+            : summary?.unifiedAuto?.message ||
+              (settlement?.status === 'submitted'
+                ? 'Waiting for fee payment confirmation…'
+                : 'Checking automatic fee settlement…'))}
+      </div>
+    );
+  }
   return (
     <div className="fee-blocked stack" style={{ gap: 8 }} data-testid="fee-blocked" data-auto={auto}>
       <div className="small muted">
@@ -691,6 +707,12 @@ export function SorFeeEstimateRows({ estimate }: { estimate: SorFeeEstimate }) {
           {formatExactUsd(estimate.estimatedTotalFeeUsd)}
         </span>
       </div>
+      {STAGING_BUILD && !shadow && (
+        <div className="small muted">
+          After fills, the wallet automatically pays outstanding SOR fees up to $100 from Polygon pUSD, then BNB Chain USDT if
+          needed. Gas may apply.
+        </div>
+      )}
       <div className="small muted">
         {shadow
           ? 'Shadow mode: preview only; standard per-venue fees apply.'
@@ -717,11 +739,11 @@ export function UnifiedFeeCard({ accountId, summary }: { accountId: string; summ
   const [selectedRail, setSelectedRail] = useState<DirectUnifiedFeeRail>(openRail ?? rails[0]);
   const rail: DirectUnifiedFeeRail = openRail ?? (rails.includes(selectedRail) ? selectedRail : rails[0]);
   const railInfo = rail && feeRailOf(rail);
-  const [paying, setPaying] = useState<boolean>(!!open && open.status === 'submitted');
+  const [paying, setPaying] = useState<boolean>(!STAGING_BUILD && open?.status === 'submitted');
 
   const submitted = open?.status === 'submitted';
   useEffect(() => {
-    if (submitted) setPaying(true);
+    if (!STAGING_BUILD && submitted) setPaying(true);
   }, [submitted]);
   if (!rail) return <div className="notice">No direct payment network is available for SOR fees.</div>;
   return (
@@ -738,9 +760,16 @@ export function UnifiedFeeCard({ accountId, summary }: { accountId: string; summ
           </span>
         </div>
         <div className="small muted">
-          Route-level Kairos and partner savings-share fees accrue on one USD balance and can be settled on any enabled network.
+          {STAGING_BUILD
+            ? 'Kairos and partner fees share one USD balance. Automatic payment uses pUSD first, then USDT if needed.'
+            : 'Route-level Kairos and partner savings-share fees accrue on one USD balance and can be settled on any enabled network.'}
         </div>
-        {!paying && rails.length > 0 && (
+        {STAGING_BUILD && summary.unifiedAuto && owedMicro > 0n && (
+          <div className="small" role="status">
+            {summary.unifiedAuto.message ?? 'Paying SOR fees…'}
+          </div>
+        )}
+        {!paying && !STAGING_BUILD && rails.length > 0 && (
           <label className="row small muted" style={{ justifyContent: 'space-between', gap: 8 }}>
             <span>Settlement rail</span>
             <select
@@ -775,6 +804,7 @@ export function UnifiedFeeCard({ accountId, summary }: { accountId: string; summ
             onClose={() => setPaying(false)}
           />
         ) : (
+          !STAGING_BUILD &&
           (owedMicro > 0n || open) && (
             <Button block onClick={() => setPaying(true)} data-testid="settle-unified">
               {open?.status === 'awaiting_signature' ? 'Continue payment' : `Settle on ${railInfo.network}`}

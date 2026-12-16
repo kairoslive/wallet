@@ -1,3 +1,4 @@
+import { STAGING_BUILD } from '../../shared/build';
 import { FeeVenueCard, UnifiedFeeCard } from '../components/PredictionFees';
 import { Empty, ErrorNote, Spinner, TopBar } from '../components/ui';
 import { useFees } from '../lib/predictQueries';
@@ -7,7 +8,7 @@ import { useWallet } from '../lib/store';
 export function PredictFees() {
   const { account } = useWallet();
   const accountId = account?.evmAddress ? account.id : undefined;
-  const fees = useFees(accountId, { refreshMs: 20_000 });
+  const fees = useFees(accountId, { refreshMs: STAGING_BUILD ? 3000 : 20_000 });
   const hasUnified = fees.data?.unifiedOwedMicroUsd !== undefined;
   const isEmpty = fees.data && !fees.data.venues.length && !hasUnified;
   return (
@@ -15,8 +16,9 @@ export function PredictFees() {
       <TopBar title="Trading fees" />
       <div className="screen-body stack" style={{ gap: 12 }} data-testid="fees-screen">
         <div className="small muted">
-          Review SOR fees here and choose a network to pay from. The wallet still pays individual venue fees automatically after
-          trades.
+          {STAGING_BUILD
+            ? 'The unlocked wallet checks for fees automatically after trading. Network confirmation may take a moment.'
+            : 'Review SOR fees here and choose a network to pay from. The wallet still pays individual venue fees automatically after trades.'}
         </div>
         {!accountId && <div className="notice">Switch to an account with an EVM address to see trading fees.</div>}
         {fees.loading && accountId && (

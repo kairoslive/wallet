@@ -144,6 +144,7 @@ import {
   feeBlockOf,
   feeRailOf,
   isFeeTarget,
+  microUsdToRaw,
   isFeeQuoteStale,
   isFeeVenue,
   isUnifiedFeeRail,
@@ -167,7 +168,7 @@ import {
   type UnifiedFeeRail,
   type VenueFees,
 } from '../predictions/fees';
-import { autoPayBlocker, type FeeOpenResult } from '../predictions/feeFlow';
+import { AUTO_PAY_MAX_USD, autoPayBlocker, type FeeOpenResult } from '../predictions/feeFlow';
 import {
   ARBITRUM_USDC,
   HYPERLIQUID_BRIDGE,
@@ -2371,6 +2372,7 @@ export class WalletService {
             unifiedOwedMicroUsd: unifiedOwedMicroUsd ?? null,
             availableRails: availableRails ?? [],
             unifiedSettlement: unifiedSettlement ?? null,
+            unifiedAuto: this.feeAuto.get(this.feeAutoKey(cfg, accountId, 'unified')),
           }
         : {}),
     };
@@ -2379,11 +2381,11 @@ export class WalletService {
   // ---- paying fees right after a trade
 
   /** Accounts whose fees are being looked for now; `again` asks for another look once this one ends. */
-  private readonly feeWatches = new Map<string, { again: boolean }>();
+  private readonly feeWatches = new Map<string, { again: boolean; wake?: () => void }>();
   /** Where each venue’s automatic payment stands, until Kairos has it or the next look. */
   private readonly feeAuto = new Map<string, FeeAuto>();
 
-  private feeAutoKey(cfg: KairosConfig, accountId: string, scope: FeeVenue) {
+  private feeAutoKey(cfg: KairosConfig, accountId: string, scope: FeeVenue | 'unified') {
     return `${cfg.executionUrl}|${accountId}|${scope}`;
   }
 
@@ -2392,11 +2394,14 @@ export class WalletService {
    * It runs beside the trade and never fails it. Within the limits of {@link autoPayBlocker}; whatever
    * it can't pay stays owed, with the reason on the Fees screen.
    */
-  private payFeesAfterTrade(accountId: string): void {
+  private payFeesAfterTrade(accountId: string, recovery = false): void {
     if (!this.feeAutoTiming) return;
     const watching = this.feeWatches.get(accountId);
     if (watching) {
-      watching.again = true;
+      if (!recovery) {
+        watching.again = true;
+        watching.wake?.();
+      }
       return;
     }
     const watch = { again: false };
@@ -2405,7 +2410,8 @@ export class WalletService {
       try {
         do {
           watch.again = false;
-          await this.watchFees(accountId, this.feeAutoTiming!);
+          await this.watchFees(accountId, recovery ? { ...this.feeAutoTiming!, watchMs: [] } : this.feeAutoTiming!);
+          recovery = false;
         } while (watch.again && this.isUnlocked());
       } catch {
         // Best effort: what's owed stays on the Fees screen.
@@ -2415,20 +2421,92 @@ export class WalletService {
     })();
   }
 
+  /** Reconcile a missed payment when returning to Predictions with an existing session. */
+  async predictionResumeFees(accountId: string): Promise<void> {
+    if (!STAGING_BUILD || !this.feeAutoTiming || !this.isUnlocked() || this.feeWatches.has(accountId)) return;
+    const cfg = await this.kairosConfig();
+    if (cfg.executionUrl !== KAIROS_ENVIRONMENTS.staging.kairosExecutionUrl || cfg.partnerId !== 'wallet-pilot') return;
+    const account = await this.predictionAccount(accountId);
+    const session = await this.kairosCredentials(cfg, account.evmAddress);
+    if (session && Date.parse(session.expiresAt) > Date.now() + 60000) this.payFeesAfterTrade(accountId, true);
+  }
+
   /** Resolves once no trade's fees are being looked for or paid (tests wait on this). */
   async feesSettled(): Promise<void> {
     while (this.feeWatches.size) await sleep(5);
   }
 
-  /** Reads what's owed a few times after a trade, and pays each legacy venue as soon as its fees show. */
+  /** The pilot pays only from prediction collateral, never unrelated wallet assets or a bridge. */
+  private async settleSor(cfg: KairosConfig, accountId: string, summary: FeeSummary, timing: FeeAutoTiming) {
+    const key = this.feeAutoKey(cfg, accountId, 'unified');
+    const owed = BigInt(summary.unifiedOwedMicroUsd ?? '0');
+    const open =
+      summary.unifiedSettlement && !FINAL_SETTLEMENT.has(summary.unifiedSettlement.status)
+        ? summary.unifiedSettlement
+        : undefined;
+    if (open?.status === 'submitted') return 'followed';
+    if (owed <= 0n) {
+      this.feeAuto.delete(key);
+      return 'nothing';
+    }
+    if (owed > BigInt(AUTO_PAY_MAX_USD) * 1000000n) {
+      this.feeAuto.set(key, { phase: 'waiting', message: 'SOR balance exceeds the automatic payment limit.' });
+      return 'stopped';
+    }
+    const status = await this.predictionStatus(accountId);
+    for (const [target, venue] of [
+      ['polygon:pusd', 'polymarket'],
+      ['bsc:usdt', 'predictfun'],
+    ] as const) {
+      if (!summary.availableRails?.includes(target) || (open && open.rail !== target)) continue;
+      const row = status.venues?.[venue] ?? (venue === 'polymarket' ? status : undefined);
+      if (!row?.balance || !row.ready || row.next === 'blocked' || ('error' in row && row.error)) continue;
+      const decimals = feeRailOf(target).decimals;
+      const expected = microUsdToRaw(owed, decimals);
+      if (parseUnits(row.balance, decimals) < expected) continue;
+      if (!this.isUnlocked()) return 'stopped';
+      return this.payFeesNow(cfg, accountId, target, timing, expected);
+    }
+    this.feeAuto.set(key, { phase: 'waiting', message: 'Waiting for an eligible pUSD or USDT balance to cover SOR fees.' });
+    return 'nothing';
+  }
+
+  /** Check immediately, then keep looking for fills booked asynchronously. */
   private async watchFees(accountId: string, timing: FeeAutoTiming) {
     const cfg = await this.kairosConfig();
     const payments = new Map<string, number>();
     const stopped = new Set<string>();
-    for (const wait of timing.watchMs) {
-      await sleep(wait);
+    const pilot =
+      STAGING_BUILD && cfg.executionUrl === KAIROS_ENVIRONMENTS.staging.kairosExecutionUrl && cfg.partnerId === 'wallet-pilot';
+    const waits = pilot && timing === FEE_AUTO_TIMING ? [...timing.watchMs, ...Array<number>(13).fill(15000)] : timing.watchMs;
+    for (const wait of pilot ? [0, ...waits] : waits) {
+      const watch = this.feeWatches.get(accountId);
+      if (pilot && watch && wait) {
+        // A new fill must not wait behind an older trade's backoff.
+        if (watch.again) return;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, wait);
+          watch.wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        delete watch.wake;
+        if (watch.again) return;
+      } else if (wait) await sleep(wait);
       if (!this.isUnlocked() || (await this.kairosConfig()).executionUrl !== cfg.executionUrl) return;
       const summary = await this.predictionFees(accountId).catch(() => undefined);
+      if (pilot && summary && !stopped.has('unified') && (payments.get('unified') ?? 0) < FEE_AUTO_PAYMENTS) {
+        const outcome = await this.settleSor(cfg, accountId, summary, timing).catch(() => {
+          this.feeAuto.set(this.feeAutoKey(cfg, accountId, 'unified'), {
+            phase: 'waiting',
+            message: 'Could not check the balance for automatic settlement.',
+          });
+          return 'nothing';
+        });
+        if (outcome === 'paid') payments.set('unified', (payments.get('unified') ?? 0) + 1);
+        else if (outcome === 'stopped') stopped.add('unified');
+      }
       for (const row of summary?.venues ?? []) {
         const open = !!row.settlement && !FINAL_SETTLEMENT.has(row.settlement.status);
         if (stopped.has(row.venue) || (BigInt(row.owedRaw) <= 0n && !open)) continue;
@@ -2439,7 +2517,6 @@ export class WalletService {
         if (outcome === 'paid') payments.set(row.venue, made + 1);
         else if (outcome === 'stopped') stopped.add(row.venue);
       }
-      // Unified SOR debt can use several networks. Only the user chooses which balance to debit.
     }
   }
 
@@ -2450,10 +2527,11 @@ export class WalletService {
   private async payFeesNow(
     cfg: KairosConfig,
     accountId: string,
-    target: FeeVenue,
+    target: FeeTarget,
     timing: FeeAutoTiming,
+    expected?: bigint,
   ): Promise<'paid' | 'followed' | 'nothing' | 'stopped'> {
-    const key = this.feeAutoKey(cfg, accountId, target);
+    const key = this.feeAutoKey(cfg, accountId, isFeeVenue(target) ? target : 'unified');
     const stop = (message: string) => {
       // A wallet locked meanwhile owes the user no explanation: it simply didn't pay.
       if (this.isUnlocked()) this.feeAuto.set(key, { phase: 'waiting', message });
@@ -2472,9 +2550,17 @@ export class WalletService {
         const blocker = autoPayBlocker(opened.review, target);
         if (blocker) return stop(blocker);
         const { settlement: reviewed, gasMaxWei } = opened.review;
+        if (!isFeeVenue(target)) {
+          if (BigInt(reviewed.amountRaw) !== expected) return stop('The SOR fee changed during settlement.');
+          if (opened.review.kind === 'transaction' && !opened.review.resuming) {
+            const gasCap = parseUnits(target === 'bsc:usdt' ? '0.0005' : '0.05', 18);
+            if (!gasMaxWei || BigInt(gasMaxWei) > gasCap || !opened.review.gasBalanceWei)
+              return stop('Network gas is unavailable or above the automatic fee payment limit.');
+          }
+        }
         settlement = await this.predictionFeePay(accountId, {
           id: reviewed.id,
-          venue: target,
+          ...(isFeeVenue(target) ? { venue: target } : { rail: target }),
           amountRaw: reviewed.amountRaw,
           treasury: reviewed.treasury,
           gasMaxWei,
@@ -3525,6 +3611,7 @@ export class WalletService {
 
   /** A buy or withdrawal refused until fees are settled: what's owed (per-venue or unified SOR), in words and as data. */
   private async feeBlocked(accountId: string, fallback: Venue | undefined, block: FeeBlock): Promise<PredictionOrderError> {
+    if (STAGING_BUILD) this.payFeesAfterTrade(accountId);
     if (block.unified) {
       let fee: FeeBlock = { ...block, unified: true };
       if (fee.unifiedOwedMicroUsd === undefined) {
@@ -3825,6 +3912,7 @@ export class WalletService {
     const indicative = command.kind === 'indicative';
     if (!indicative && this.busyBridges.has(scope)) throw new Error('A route request is already in progress.');
     if (!indicative) this.busyBridges.add(scope);
+    let dispatched = false;
     try {
       let saved = await this.store.get<bridge.BridgeRecord>(scope);
       if (command.kind === 'dismiss') {
@@ -3929,6 +4017,7 @@ export class WalletService {
             answers.push({ kind: 'signature' as const, requestId: r.id, signature });
           }
           if (Date.now() >= Date.parse(p.executeBefore)) throw new Error('This funding quote expired. Refresh the route.');
+          dispatched = true;
           await client.execute(p.id, wallet, p.planHash, answers);
           continue;
         }
@@ -3958,11 +4047,13 @@ export class WalletService {
           providerRequestId: r.externalSubmission!.requestId,
           transactionHash: hash,
         };
+        dispatched = true;
         await client.report(p.id, wallet, p.planHash, [report]);
       }
       return await refresh();
     } finally {
       if (!indicative) this.busyBridges.delete(scope);
+      if (dispatched) this.payFeesAfterTrade(accountId);
     }
   }
 
@@ -4086,6 +4177,21 @@ export class WalletService {
     return this.prepareRoutedAction(accountId, cfg, acct.evmAddress, routeMarkets, ctx, action);
   }
 
+  // Some nodes report a fee refusal inside a failed leg, without a top-level 409.
+  private routeExecution(accountId: string, result: RoutedOrderResult, legs: Parameters<typeof toRouteExecution>[1]) {
+    const execution = toRouteExecution(result, legs);
+    if (STAGING_BUILD) {
+      for (const leg of execution.legs) {
+        if (leg.errorCode !== 'FEE_SETTLEMENT_REQUIRED' && !/unpaid (?:SOR )?trading fees must be settled/i.test(leg.error ?? ''))
+          continue;
+        if (!this.feeWatches.has(accountId) || this.feeWatches.get(accountId)?.wake) this.payFeesAfterTrade(accountId);
+        leg.errorCode = 'FEE_SETTLEMENT_REQUIRED';
+        leg.error = 'Unpaid fees blocked this order. The wallet checks payment automatically.';
+      }
+    }
+    return execution;
+  }
+
   private async prepareRoutedAction(
     accountId: string,
     cfg: KairosConfig,
@@ -4107,7 +4213,7 @@ export class WalletService {
     if (step.status === 'failed') {
       const result = step.result as RoutedOrderResult | null;
       if (result?.routed && Array.isArray(result.legs)) {
-        return { kind: 'failed', execution: toRouteExecution(result, routeMarkets) };
+        return { kind: 'failed', execution: this.routeExecution(accountId, result, routeMarkets) };
       }
     }
     if (step.status === 'failed' || step.status === 'done') throw new kairos.ActionFailedError(step);
@@ -4178,10 +4284,10 @@ export class WalletService {
         progress,
         initialStep: pending.step,
       });
-      return toRouteExecution(result, pending.legs);
+      return this.routeExecution(accountId, result, pending.legs);
     } catch (err) {
       const result = err instanceof kairos.ActionFailedError ? (err.step.result as RoutedOrderResult | null) : null;
-      if (result?.routed && Array.isArray(result.legs)) return toRouteExecution(result, pending.legs);
+      if (result?.routed && Array.isArray(result.legs)) return this.routeExecution(accountId, result, pending.legs);
       const block = feeBlockOf(err);
       if (block && !progress.signed.size) throw await this.feeBlocked(accountId, undefined, block);
       // An earlier leg may be live even when this one was refused for fees.
@@ -4216,10 +4322,10 @@ export class WalletService {
           progress,
           onStep: () => (signedAny = true),
         });
-        return toRouteExecution(result, legs);
+        return this.routeExecution(accountId, result, legs);
       } catch (e) {
         const result = e instanceof kairos.ActionFailedError ? (e.step.result as RoutedOrderResult | null) : null;
-        if (result?.routed && Array.isArray(result.legs)) return toRouteExecution(result, legs);
+        if (result?.routed && Array.isArray(result.legs)) return this.routeExecution(accountId, result, legs);
         if (progress.signed.size && (feeBlockOf(e) || classifyLegError(e, true) !== 'nothing')) {
           throw new PredictionOrderError((e as Error).message, 'ORDER_OUTCOME_UNKNOWN');
         }
