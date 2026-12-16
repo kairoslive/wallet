@@ -304,6 +304,26 @@ describe('market links', () => {
     ]);
   });
 
+  it.each([
+    ['6296764', 2],
+    ['predictfun:3915503', 3],
+    ['hyperliquid:30164', 0],
+  ] as const)('keeps a verified match for %s even when the other listing is read-only', async (key, index) => {
+    const cfg = { dataUrl: 'https://d', executionUrl: '', marketDataUrl: '', partnerId: '' };
+    const ref = key === '6296764' ? 'polymarket:6296764' : key;
+    const fetchFn = async () => Response.json({ links: { [ref]: { ...row, venues: [row.venues[index], row.venues[1]] } } });
+    expect((await lookupLinks(cfg, [key], fetchFn, true))[key]?.markets.map((m) => m.key)).toEqual([key]);
+    expect(await lookupLinks(cfg, [key], fetchFn)).toEqual({});
+    expect(
+      await lookupLinks(
+        cfg,
+        [key],
+        async () => Response.json({ links: { [ref]: { ...row, venues: [row.venues[index]] } } }),
+        true,
+      ),
+    ).toEqual({});
+  });
+
   it('looks links up by wallet keys', async () => {
     let url = '';
     const fetchFn = (async (u: string) => {

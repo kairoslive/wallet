@@ -1,5 +1,5 @@
 import { getJson, joinUrl, type Fetch } from '../http';
-import type { KairosConfig } from './types';
+import type { KairosConfig, MarketDetail } from './types';
 import { isVenue, marketKey, parseMarketKey, type Venue } from './venues';
 
 /**
@@ -82,9 +82,14 @@ export function toLink(row: LinkRow): MarketLink {
 
 /**
  * The link holding each market, by wallet market key. Markets listed on one venue only are left
- * out, as are links the wallet can trade on just one venue.
+ * out. A routing lookup also keeps approved matches with only one wallet-executable venue.
  */
-export async function lookupLinks(cfg: KairosConfig, keys: string[], fetchFn?: Fetch): Promise<Record<string, MarketLink>> {
+export async function lookupLinks(
+  cfg: KairosConfig,
+  keys: string[],
+  fetchFn?: Fetch,
+  forRouting = false,
+): Promise<Record<string, MarketLink>> {
   const unique = [...new Set(keys)];
   const out: Record<string, MarketLink> = {};
   // The lookup takes at most 100 references per call.
@@ -100,7 +105,11 @@ export async function lookupLinks(cfg: KairosConfig, keys: string[], fetchFn?: F
       const row = res.links?.[refs[j]];
       if (!row) return;
       const link = toLink(row);
-      if (link.markets.length > 1) out[key] = link;
+      if (forRouting) {
+        const { venue, id } = parseMarketKey(key);
+        const anchor = link.markets.find((m) => m.venue === venue && (m.key === marketKey(venue, id) || m.venueMarketId === id));
+        if (anchor && row.venues?.some((v) => v.provider && v.provider !== venue)) out[key] = link;
+      } else if (link.markets.length > 1) out[key] = link;
     });
   }
   return out;
@@ -111,4 +120,15 @@ export function linkSide(market: LinkedMarket, tokenId: string): 'yes' | 'no' | 
   if (market.tokenYes === tokenId) return 'yes';
   if (market.tokenNo === tokenId) return 'no';
   return undefined;
+}
+
+/** Market lists use stream IDs and Discover can use the Polymarket condition ID. */
+export function linkedListing(link: MarketLink | null | undefined, market: MarketDetail) {
+  return link?.markets.find(
+    (m) =>
+      m.venue === market.venue &&
+      (m.key === market.marketId ||
+        m.venueMarketId === market.venueMarketId ||
+        (market.venue === 'polymarket' && m.venueMarketId === market.conditionId)),
+  );
 }

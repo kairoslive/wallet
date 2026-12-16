@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { BookState, OutcomeBook } from '../../core/predictions/orderbook';
-import type { LinkedMarket, MarketLink } from '../../core/predictions/links';
+import { linkedListing, type LinkedMarket, type MarketLink } from '../../core/predictions/links';
 import type { FeeModel, MarketDetail } from '../../core/predictions/types';
 import type { Venue } from '../../core/predictions/venues';
 import { allInPrice } from '../../core/predictions/router';
@@ -74,8 +74,7 @@ export const bookKeyOf = (m: Pick<MarketDetail, 'venue' | 'conditionId' | 'marke
  * name and order sides differently), each with its live book, tick and fee.
  */
 export function useMarketVenues(market: MarketDetail | undefined, link: MarketLink | null | undefined): MarketVenues {
-  const primaryLinked =
-    market && link ? link.markets.find((m) => m.key === market.marketId || m.venueMarketId === market.conditionId) : undefined;
+  const primaryLinked = market ? linkedListing(link, market) : undefined;
   const others: LinkedMarket[] = useMemo(
     () => (market && link && primaryLinked ? link.markets.filter((m) => m !== primaryLinked && m.venue !== market.venue) : []),
     [market, link, primaryLinked],
@@ -107,7 +106,7 @@ export function useMarketVenues(market: MarketDetail | undefined, link: MarketLi
           primary: true,
         },
       ];
-      // Which side of the link this outcome is: by token id, falling back to order for a plain Yes/No pair.
+      // Which side of the link this outcome is: by token ID only.
       const side = primaryLinked?.tokenYes === t.tokenId ? 'yes' : primaryLinked?.tokenNo === t.tokenId ? 'no' : undefined;
       for (const o of side ? others : []) {
         const d = details[o.key];
