@@ -1449,7 +1449,7 @@ function RouteSheet({
                   {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
                   {'errorCode' in l && l.errorCode === 'FEE_SETTLEMENT_REQUIRED' && (
                     <button className="link-btn small" onClick={() => navigate('/predict/fees')}>
-                      Settle fees to buy here
+                      {STAGING_BUILD ? 'View automatic fee settlement' : 'Settle fees to buy here'}
                     </button>
                   )}
                 </span>
@@ -1553,7 +1553,9 @@ function RouteSheet({
           )}
           <div className="small muted">
             {route?.feeBillingMode === 'sor_active' &&
-              'SOR fees are separate from your order cap. Review and pay them in Trading fees.'}
+              (STAGING_BUILD
+                ? 'Automatic SOR payments are separate from the order cap.'
+                : 'SOR fees are separate from your order cap. Review and pay them in Trading fees.')}
           </div>
         </div>
         {route && Number(route.unfilled) > 0 && (

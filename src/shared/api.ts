@@ -79,6 +79,7 @@ export const WALLET_METHODS = [
   'predictionFundedBuyStatus',
   'predictionActivity',
   'predictionFees',
+  'predictionResumeFees',
   'predictionFeeOpen',
   'predictionFeePay',
   'predictionFeeSettlement',

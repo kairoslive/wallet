@@ -1,3 +1,4 @@
+import { STAGING_BUILD } from '../../shared/build';
 import { TradeActivity } from '../components/TradeActivity';
 import { PredictionFees } from '../components/PredictionFees';
 import { PositionIntentSheet } from '../components/PositionTools';
@@ -320,6 +321,9 @@ function PredictScreen() {
     if (scroll.current) scroll.current.scrollTop = 0;
   }, [tab]);
   const { status, error, reload } = usePredictionStatus(account?.evmAddress ? account.id : undefined);
+  useEffect(() => {
+    if (STAGING_BUILD && account?.evmAddress) void api.predictionResumeFees(account.id).catch(() => undefined);
+  }, [account?.id, account?.evmAddress]);
   const [addFunds, setAddFunds] = useState<{ preset?: AddFundsPreset }>();
   const [withdrawing, setWithdrawing] = useState(false);
   /** Bumped when a withdrawal starts, to remount the recovery card and run its first step. */

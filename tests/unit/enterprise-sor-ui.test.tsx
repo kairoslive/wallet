@@ -6,12 +6,19 @@ import type { FeeSettlement, FeeSummary } from '../../src/core/predictions/fees'
 import type { SorFeeEstimate } from '../../src/core/predictions/types';
 
 const mocks = vi.hoisted(() => ({
+  staging: false,
   open: vi.fn(),
   pay: vi.fn(),
   read: vi.fn(),
   feesData: undefined as FeeSummary | undefined,
 }));
 
+vi.mock('../../src/shared/build', () => ({
+  get STAGING_BUILD() {
+    return mocks.staging;
+  },
+  BUILD_ID: 'test',
+}));
 vi.mock('../../src/ui/lib/api', () => ({
   api: { predictionFeeOpen: mocks.open, predictionFeePay: mocks.pay, predictionFeeSettlement: mocks.read },
 }));
@@ -27,6 +34,7 @@ vi.mock('../../src/ui/lib/predictQueries', () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  mocks.staging = false;
   mocks.feesData = undefined;
 });
 
@@ -188,4 +196,13 @@ describe('Enterprise SOR UI components', () => {
     fireEvent.click(await screen.findByTestId('settle-approve'));
     await waitFor(() => expect(onSettled).toHaveBeenCalledTimes(1));
   });
+});
+
+it('shows staging automatic fee progress without a payment prompt or a second payer', () => {
+  mocks.staging = true;
+  render(<UnifiedFeeCard accountId="a" summary={{ ...unifiedSummary, unifiedAuto: { phase: 'paying' } }} />);
+  expect(screen.getByText(/Paying SOR fees/)).toBeTruthy();
+  expect(screen.queryByTestId('settle-unified')).toBeNull();
+  expect(screen.queryByTestId('unified-rail-select')).toBeNull();
+  expect(mocks.open).not.toHaveBeenCalled();
 });
