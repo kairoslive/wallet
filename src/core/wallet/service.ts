@@ -136,7 +136,7 @@ import {
   type RouteContext,
   type RouteProgress,
 } from '../predictions/verify';
-import { VENUE_INFO, isVenue, type Venue } from '../predictions/venues';
+import { VENUE_INFO, isVenue, parseMarketKey, type Venue } from '../predictions/venues';
 import {
   FEE_RAILS,
   FINAL_SETTLEMENT,
@@ -214,7 +214,7 @@ import type {
   WalletRouteQuoteInput,
   ApiRecord,
 } from '../predictions/types';
-import { lookupLinks, type MarketLink } from '../predictions/links';
+import { linkedListing, linkSide, lookupLinks, type MarketLink } from '../predictions/links';
 import { groupSearchHits, type SearchResult } from '../predictions/search';
 import {
   comboEnabled,
@@ -1810,11 +1810,16 @@ export class WalletService {
     return groupSearchHits(hits, links);
   }
 
-  /** The same question on other venues, if Kairos links it. Undefined when it trades on one venue only. */
+  /** Use the approved match even when only one linked venue can take a staging order. */
   async predictionLink(marketId: string): Promise<MarketLink | undefined> {
     const cfg = await this.kairosConfig();
-    const links = await this.memo(`link|${cfg.dataUrl}|${marketId}`, 60_000, () => lookupLinks(cfg, [marketId], this.fetchFn));
-    return links[marketId];
+    return this.memo(`link|${cfg.dataUrl}|${cfg.marketDataUrl}|${marketId}`, 60_000, async () => {
+      const direct = (await lookupLinks(cfg, [marketId], this.fetchFn, STAGING_BUILD))[marketId];
+      if (direct || !STAGING_BUILD || parseMarketKey(marketId).venue !== 'polymarket') return direct;
+      const market = await this.predictionMarket(marketId);
+      const alias = [market.conditionId, market.marketId].find((id) => id && id !== marketId);
+      return alias ? (await lookupLinks(cfg, [alias], this.fetchFn, true))[alias] : undefined;
+    });
   }
 
   /** Links for many markets at once (market lists merge rows for the same question). */
@@ -3821,16 +3826,18 @@ export class WalletService {
     if (!primaryToken) throw new Error(`Unknown outcome ${req.outcome}`);
     const link =
       canonical || req.legs.length > 1 || req.legs[0].key !== req.marketId ? await this.predictionLink(req.marketId) : undefined;
-    const side = link?.markets.find((m) => m.key === primary.marketId) ?? link?.markets.find((m) => m.venue === primary.venue);
-    const sideOf =
-      side && (side.tokenYes === primaryToken.tokenId ? 'yes' : side.tokenNo === primaryToken.tokenId ? 'no' : undefined);
+    const side = STAGING_BUILD
+      ? linkedListing(link, primary)
+      : (link?.markets.find((m) => m.key === primary.marketId) ?? link?.markets.find((m) => m.venue === primary.venue));
+    const sideOf = side && linkSide(side, primaryToken.tokenId);
 
     // Each leg: the venue's own market and outcome name for the same side, matched by token id.
     const legs = await Promise.all(
       req.legs.map(async (l) => {
         if (!(l.price > 0 && l.price < 1) || !(l.size > 0)) throw new Error('Invalid leg in the plan');
         if (l.price > req.maxPrice + 1e-9) throw new Error('A leg is priced above your limit');
-        if (l.key === primary.marketId) return { ...l, market: primary, token: primaryToken };
+        if (l.key === primary.marketId || (STAGING_BUILD && l.key === req.marketId))
+          return { ...l, market: primary, token: primaryToken };
         const linked = link?.markets.find((m) => m.key === l.key);
         if (!linked || !sideOf) throw new Error('That market is no longer linked to this one');
         const market = await this.predictionMarket(l.key);
@@ -3940,7 +3947,7 @@ export class WalletService {
         true,
       );
       if (command.kind !== 'resume' && legs[0].market.status !== 'open') throw new Error('This market is closed for trading.');
-      if (!linked || ctx.markets.length < 2) throw new Error('Refresh this market to load the linked venues.');
+      if (!linked) throw new Error('Refresh this market to verify the matched outcome.');
       const quote = { market: action.market, outcome: action.outcome, size, maxPrice, funding: input.funding };
       if (command.kind === 'quote' || indicative) {
         // Typing must never initiate a login signature, reserve collateral or materialize a plan.
@@ -4088,14 +4095,16 @@ export class WalletService {
     const primaryToken = primary.tokens.find((t) => t.outcome.toLowerCase() === req.outcome.toLowerCase());
     if (!primaryToken) throw new Error(`Unknown outcome ${req.outcome}`);
     const link = await this.predictionLink(req.marketId);
-    const side = link?.markets.find((m) => m.key === primary.marketId) ?? link?.markets.find((m) => m.venue === primary.venue);
-    const sideOf =
-      side && (side.tokenYes === primaryToken.tokenId ? 'yes' : side.tokenNo === primaryToken.tokenId ? 'no' : undefined);
+    const side = STAGING_BUILD
+      ? linkedListing(link, primary)
+      : (link?.markets.find((m) => m.key === primary.marketId) ?? link?.markets.find((m) => m.venue === primary.venue));
+    const sideOf = side && linkSide(side, primaryToken.tokenId);
 
     const legs = await Promise.all(
       req.legs.map(async (l) => {
         if (!(l.price > 0 && l.price < 1) || !(l.size > 0)) throw new Error('Invalid leg in the plan');
-        if (l.key === primary.marketId) return { ...l, market: primary, token: primaryToken };
+        if (l.key === primary.marketId || (STAGING_BUILD && l.key === req.marketId))
+          return { ...l, market: primary, token: primaryToken };
         const linked = link?.markets.find((m) => m.key === l.key);
         if (!linked || !sideOf) throw new Error('That market is no longer linked to this one');
         const market = await this.predictionMarket(l.key);

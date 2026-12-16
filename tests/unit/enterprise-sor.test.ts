@@ -484,6 +484,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
   async function sorEnv(
     opts: {
       polyNext?: 'setup' | null;
+      match?: 'listedOnly' | 'missingDetail' | 'wrongToken' | 'unmatched';
       feeAutoTiming?: FeeAutoTiming;
       sorEstimate?: SorFeeEstimate;
       unifiedOwedMicroUsd?: string;
@@ -532,7 +533,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
           },
         });
       }
-      if (u.pathname === `/v3/wallets/${USER}/route-quote`) {
+      if (u.pathname.toLowerCase() === `/v3/wallets/${USER.toLowerCase()}/route-quote`) {
         const isSell = body?.side === 'sell';
         const quote: WalletRoute = isSell
           ? {
@@ -595,6 +596,13 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
                 },
               ],
             };
+        if (body.funding)
+          quote.funding = {
+            sourceVenue: 'polymarket',
+            estimatedTradingCost: '4',
+            estimatedCostIncludingBridge: '4',
+            bridges: [],
+          };
         return Response.json(quote);
       }
       if (u.pathname === '/v3/fees') {
@@ -638,6 +646,7 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
         });
       }
       if (u.pathname.includes('/v1/markets/predictfun/88')) {
+        if (opts.match === 'missingDetail') return Response.json({}, { status: 503 });
         return Response.json({
           market_id: '88',
           condition_id: '0xpfsor',
@@ -651,7 +660,14 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
         });
       }
       if (u.pathname.includes('/v1/marks')) return Response.json({ marks: [] });
-      if (u.pathname.includes('/market-links/lookup')) return Response.json({ links: { 'polymarket:99': LINK } });
+      if (u.pathname.includes('/market-links/lookup')) {
+        if (!opts.match) return Response.json({ links: { 'polymarket:99': LINK } });
+        const ref = 'polymarket:0xcondsor';
+        if (u.searchParams.get('markets') !== ref || opts.match === 'unmatched') return Response.json({ links: {} });
+        const primary = { ...LINK.venues[0], tokenIdYes: opts.match === 'wrongToken' ? 'unrelated' : '1001' };
+        const other = opts.match === 'listedOnly' ? { provider: 'kalshi', marketId: 'K', executable: false } : LINK.venues[1];
+        return Response.json({ links: { [ref]: { ...LINK, venues: [primary, other] } } });
+      }
       if (u.pathname.includes('/api/markets/discover')) return Response.json({ markets: [] });
       if (u.pathname === '/v3/actions' && method === 'POST') {
         const action = body.action as { type: string; side?: string; size?: string };
@@ -1025,6 +1041,40 @@ describe('WalletService end-to-end Enterprise SOR integration (staging wallet-pi
     return { service, accountId, requests };
   }
 
+  const ticket = {
+    outcome: 'Yes',
+    size: '10',
+    maxPrice: '0.45',
+    funding: [
+      {
+        sourceChainId: '137',
+        sourceToken: PUSD_ADDRESS.toLowerCase(),
+        maxAmountRaw: '5000000',
+        maxGasCostRaw: '0',
+        slippageBps: 100,
+      },
+    ],
+  };
+  it.each(['listedOnly', 'missingDetail'] as const)(
+    'tries funded SOR with one loaded venue and a condition-only match (%s)',
+    async (match) => {
+      const { service, accountId, requests } = await sorEnv({ match });
+      await service.predictionFees(accountId);
+      const view = await service.predictionAutoBridge(accountId, '99', { kind: 'indicative', input: ticket });
+      expect(view?.route.legs).toHaveLength(1);
+      expect(requests.filter((r) => r.url.endsWith('/route-quote')).map((r) => r.body)).toEqual([
+        { ...ticket, market: 'polymarket:0xcondsor' },
+      ]);
+      expect(requests.some((r) => r.url.endsWith('/trade-plans/routed'))).toBe(false);
+    },
+  );
+  it.each(['wrongToken', 'unmatched'] as const)('does not submit a quote for an unverified match (%s)', async (match) => {
+    const { service, accountId, requests } = await sorEnv({ match });
+    await expect(service.predictionAutoBridge(accountId, '99', { kind: 'indicative', input: ticket })).rejects.toThrow(
+      /matched outcome/,
+    );
+    expect(requests.some((r) => r.url.endsWith('/route-quote'))).toBe(false);
+  });
   it('previews buy and sell route-quotes with wallet-pilot headers even when only Predict.fun is set up', async () => {
     const { service, accountId, requests } = await sorEnv({ polyNext: 'setup' });
     const buyQuote = await service.predictionRouteQuote(accountId, {

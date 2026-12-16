@@ -20,7 +20,7 @@ function VenueComparison({ ticket, route }: { ticket: Ticket; route?: WalletRout
   const { venues, status, listings } = ticket;
   return (
     <details className="bridge-leg" open>
-      <summary>Venue comparison · {listings.length} linked</summary>
+      <summary>Venue comparison · {listings.length === 1 ? '1 supported venue' : listings.length + ' linked'}</summary>
       {listings.map((venue) => {
         const v = venues.find((x) => x.venue === venue);
         const ask = v?.asks.find((a) => a.size > 0);

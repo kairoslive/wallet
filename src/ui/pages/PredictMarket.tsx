@@ -1,3 +1,4 @@
+import { linkedListing, linkSide } from '../../core/predictions/links';
 import { STAGING_BUILD } from '../../shared/build';
 import { AutoBridge } from '../components/AutoBridge';
 import { PositionTools } from '../components/PositionTools';
@@ -145,6 +146,8 @@ function MarketScreen() {
     market.tokens.findIndex((t) => t.outcome.toLowerCase() === requested?.toLowerCase()),
   );
   const outcome = market.tokens[outcomeIndex]?.outcome ?? 'Yes';
+  const listing = linkedListing(link, market);
+  const matched = !!listing && !!linkSide(listing, market.tokens[outcomeIndex]?.tokenId);
   const chartSide = venues.sides[outcomeIndex];
   // Across every venue: the best bid and the best ask, so the price is the market's, not one venue's.
   const livePrice = midpoint(chartSide?.bestBid?.price, chartSide?.bestAsk?.price) ?? market.tokens[outcomeIndex]?.price;
@@ -192,6 +195,7 @@ function MarketScreen() {
           )}
         </div>
         <TradePanel
+          matched={matched}
           listings={link?.markets.map((m) => m.venue) ?? []}
           checkingLinks={checkingLinks || !!linkError}
           linkStatus={
@@ -200,7 +204,7 @@ function MarketScreen() {
               : linkError
                 ? 'Could not load linked venues. Reopen the market to retry.'
                 : link?.markets.length
-                  ? 'No second open venue loaded for this outcome.'
+                  ? 'Could not verify this outcome against the matched market.'
                   : 'This market has no linked venues.'
           }
           market={market}
@@ -528,6 +532,7 @@ function routeVenues(side: MarketSide, status: TradingStatus | undefined): Route
 }
 
 function TradePanel({
+  matched,
   listings,
   checkingLinks,
   linkStatus,
@@ -540,6 +545,7 @@ function TradePanel({
   pick,
   sellRequest,
 }: {
+  matched: boolean;
   listings: Venue[];
   checkingLinks: boolean;
   linkStatus: string;
@@ -755,15 +761,17 @@ function TradePanel({
     !!primaryVs && !hold && (primaryVs.next === 'setup' ? polymarket : primaryVs.next === 'fund' && (polymarket || !!short));
 
   const shown = plan?.legs.length ? plan : quote;
-  const linked = (sideData?.venues.length ?? 0) > 1;
+  // A single loaded book or a single locally funded leg is still a matched market.
+  const linked = STAGING_BUILD ? matched : (sideData?.venues.length ?? 0) > 1;
   const [localOnly, setLocalOnly] = useState<string>();
   const ticketKey = JSON.stringify([accountId, market.marketId, outcome]);
-  const smartBuy = STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && (listings.length > 1 || checkingLinks);
+  const smartBuy = STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && (listings.length > 0 || checkingLinks);
   const useFunded = smartBuy && localOnly !== ticketKey;
   const legCount = shown?.legs.filter((leg) => leg.shares > 0).length ?? 0;
   const sellProceeds = sellLegs?.reduce((s, l) => s + l.proceeds, 0) ?? 0;
   const sellShares = sellLegs?.reduce((s, l) => s + l.shares, 0) ?? 0;
   const ready =
+    !(STAGING_BUILD && kind === 'market' && !linked && (checkingLinks || listings.length > 0)) &&
     !notReady &&
     !problem &&
     amt > 0 &&

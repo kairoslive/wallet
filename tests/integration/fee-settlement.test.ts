@@ -336,6 +336,11 @@ describe('Predict.fun fee settlement on BNB Chain', () => {
     const paid = await service.predictionFeePay(accountId, payment(r, 'kairos'));
     expect(paid.status).toBe('submitted');
     expect(Object.keys(answers[0])).toEqual(['wallet', 'signedTransaction']);
+    // The mock returns submitted as soon as Anvil accepts the broadcast.
+    const hash = keccak256(answers[0].signedTransaction as Hex);
+    await expect(chain().waitForTransactionReceipt({ hash, pollingInterval: 50, timeout: 5000 })).resolves.toMatchObject({
+      status: 'success',
+    });
     expect((await treasuryBalance()) - paidBefore).toBe(AMOUNT);
     await expect(service.predictionFeeSettlement(accountId, r.settlement.id)).resolves.toMatchObject({ status: 'confirmed' });
   });
@@ -491,6 +496,11 @@ describe('Predict.fun fee settlement on BNB Chain', () => {
       const r = await review();
       await expect(service.predictionFeePay(accountId, payment(r))).resolves.toMatchObject({ status: 'submitted' });
       expect(Object.keys(answers[0])).toEqual(['wallet', 'signedTransaction']);
+      // The mock returns submitted as soon as Anvil accepts the broadcast.
+      const hash = keccak256(answers[0].signedTransaction as Hex);
+      await expect(chain().waitForTransactionReceipt({ hash, pollingInterval: 50, timeout: 5000 })).resolves.toMatchObject({
+        status: 'success',
+      });
       expect((await treasuryBalance()) - paidBefore).toBe(AMOUNT);
     } finally {
       await service.upsertNetwork({ ...bsc, rpcUrl: anvil.rpcUrl });
