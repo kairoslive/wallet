@@ -53,7 +53,7 @@ test.describe('sending on a local EVM chain', () => {
 
     // Send 1.5 ETH to anvil account #1.
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await page.getByLabel('To').fill(RECIPIENT);
+    await page.getByLabel('To', { exact: true }).fill(RECIPIENT);
     await page.getByLabel('Amount amount').fill('1.5');
     await page.getByTestId('review-send').click();
     await expect(page.getByText('Network fee')).toBeVisible();
@@ -89,6 +89,6 @@ test.describe('sending on a local EVM chain', () => {
 
     await page.goto(page.url().replace(/#.*/, '#/send?network=eth'));
     await page.getByRole('button', { name: /^Bob/ }).click();
-    await expect(page.getByLabel('To')).toHaveValue(RECIPIENT);
+    await expect(page.getByLabel('To', { exact: true })).toHaveValue(RECIPIENT);
   });
 });

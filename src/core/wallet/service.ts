@@ -3822,8 +3822,9 @@ export class WalletService {
       acct = await this.predictionAccount(accountId);
     const wallet = acct.evmAddress.toLowerCase();
     const scope = 'autoBridge:' + bridge.digest([cfg.executionUrl, cfg.partnerId, accountId, wallet, marketId]);
-    if (this.busyBridges.has(scope)) throw new Error('A route request is already in progress.');
-    this.busyBridges.add(scope);
+    const indicative = command.kind === 'indicative';
+    if (!indicative && this.busyBridges.has(scope)) throw new Error('A route request is already in progress.');
+    if (!indicative) this.busyBridges.add(scope);
     try {
       let saved = await this.store.get<bridge.BridgeRecord>(scope);
       if (command.kind === 'dismiss') {
@@ -3853,8 +3854,13 @@ export class WalletService {
       if (command.kind !== 'resume' && legs[0].market.status !== 'open') throw new Error('This market is closed for trading.');
       if (!linked || ctx.markets.length < 2) throw new Error('Refresh this market to load the linked venues.');
       const quote = { market: action.market, outcome: action.outcome, size, maxPrice, funding: input.funding };
-      if (command.kind === 'quote') {
-        const route = await this.predictionRouteQuote(accountId, quote);
+      if (command.kind === 'quote' || indicative) {
+        // Typing must never initiate a login signature, reserve collateral or materialize a plan.
+        const session = indicative ? await this.kairosCredentials(cfg, wallet) : undefined;
+        if (indicative && (!session || Date.parse(session.expiresAt) <= Date.now() + 60000)) return null;
+        const route = session
+          ? await kairos.previewRoute(cfg, wallet, session.token, quote, this.fetchFn)
+          : await this.predictionRouteQuote(accountId, quote);
         bridge.validateQuote(route, input, ctx);
         return { route, outcome, body: quote, canDismiss: true, destinations: [] };
       }
@@ -3956,7 +3962,7 @@ export class WalletService {
       }
       return await refresh();
     } finally {
-      this.busyBridges.delete(scope);
+      if (!indicative) this.busyBridges.delete(scope);
     }
   }
 

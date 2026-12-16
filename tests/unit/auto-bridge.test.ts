@@ -214,6 +214,42 @@ function fixture() {
   return { record, result, p, batch, body };
 }
 describe('auto-bridge', () => {
+  it('only previews inline with a current session and preserves server exclusions on failure', async () => {
+    const fetchFn = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ error: 'No route', route: { notes: ['predictfun: not available right now — leg excluded'] } }),
+          { status: 422 },
+        ),
+    );
+    const session = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue({ token: 'mock', expiresAt: new Date(Date.now() + 120000).toISOString() });
+    const service = Object.assign(new WalletService({ store: new MemoryStore(), fetchFn }), {
+      kairosConfig: async () => ({ partnerId: partner, executionUrl: audience }),
+      predictionAccount: async () => ({ evmAddress: wallet }),
+      resolveRoutedBuy: async () => ({
+        ctx,
+        action: { market, outcome: 'Yes' },
+        linked: true,
+        legs: [{ market: { status: 'open' } }],
+      }),
+      kairosCredentials: session,
+    }) as unknown as WalletService;
+    const command = { kind: 'indicative' as const, input };
+    expect(await service.predictionAutoBridge('a', market, command)).toBeNull();
+    expect(fetchFn).not.toHaveBeenCalled();
+    await expect(service.predictionAutoBridge('a', market, command)).rejects.toThrow('predictfun: not available right now');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledWith(
+      audience + '/v3/wallets/' + wallet + '/route-quote',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ market, outcome: 'Yes', size: input.size, maxPrice: input.maxPrice, funding: input.funding }),
+      }),
+    );
+  });
   it('reviews a gasless Polygon to HyperCore buy with a waiting sibling and preserves the reviewed manifest', () => {
     const { record, result, p } = fixture();
     const v = reviewRoute(record, result, ctx, partner, holder);

@@ -3257,3 +3257,17 @@ h3 {
 .bridge-sheet .spread {
   justify-content: space-between;
 }
+
+.bridge-comparison {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  overflow-wrap: anywhere;
+}
+.bridge-comparison .spread,
+.trade-summary .spread {
+  justify-content: space-between;
+}
+.bridge-leg summary {
+  cursor: pointer;
+  font-weight: 550;
+}

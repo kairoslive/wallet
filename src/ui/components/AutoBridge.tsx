@@ -1,3 +1,7 @@
+import { fundedTicket, ticketCents } from '../../core/predictions/fundedTicket';
+import { allInPrice, type RouteVenue } from '../../core/predictions/router';
+import type { TradingStatus, WalletRoute } from '../../core/predictions/types';
+import type { BridgeInput } from '../../core/predictions/autoBridge';
 import { useEffect, useRef, useState } from 'react';
 import { formatUnits, parseUnits } from '../../core/format';
 import { donors, fundingTx, transactionLabel, type BridgeCommand, type BridgeView } from '../../core/predictions/autoBridge';
@@ -7,30 +11,187 @@ import { invalidateAfterTrade } from '../lib/predictQueries';
 import { Button, ErrorNote, Field, Sheet } from './ui';
 import { SorFeeEstimateRows } from './PredictionFees';
 
-type Props = { unavailable?: string; accountId: string; marketId: string; title: string; outcome: string };
+type Ticket = { amount: string; venues: RouteVenue[]; listings: Venue[]; status?: TradingStatus };
+type Props = { accountId: string; marketId: string; title: string; outcome: string; ticket: Ticket; unavailable?: string };
 const name = (v: Venue) => donors.find((d) => d.venue === v)?.label.split(' · ')[0];
+const cents = (p: number) => (p * 100).toFixed(2) + '¢';
+
+function VenueComparison({ ticket, route }: { ticket: Ticket; route?: WalletRoute }) {
+  const { venues, status, listings } = ticket;
+  return (
+    <details className="bridge-leg" open>
+      <summary>Venue comparison · {listings.length} linked</summary>
+      {listings.map((venue) => {
+        const v = venues.find((x) => x.venue === venue);
+        const ask = v?.asks.find((a) => a.size > 0);
+        const vs = status?.venues?.[venue] ?? (venue === 'polymarket' ? status : undefined);
+        const selected = route?.legs.find((l) => l.venue === venue);
+        const note = route?.notes?.find((n) => n.toLowerCase().startsWith(venue + ':'));
+        const transfer = route?.funding?.bridges.find((b) => b.sourceVenue === venue);
+        const reason = selected
+          ? selected.size + ' shares selected'
+          : transfer
+            ? 'Funds ' + name(transfer.destinationVenue)
+            : note?.slice(note.indexOf(':') + 1).trim() ||
+              (!v
+                ? 'No open listing loaded'
+                : v.unavailable ||
+                  (vs && 'error' in vs && vs.error) ||
+                  (!vs?.ready
+                    ? 'Setup or funding required'
+                    : !ask
+                      ? 'No asks loaded'
+                      : route
+                        ? 'No allocation from Kairos'
+                        : Number(vs.balance) > 0
+                          ? 'Locally funded'
+                          : 'Requires funding'));
+        return (
+          <div key={venue} className="bridge-comparison">
+            <div className="row spread">
+              <strong>{name(venue)}</strong>
+              <span>{vs?.balance != null ? vs.balance + ' ' + VENUE_INFO[venue].currency : 'Balance unavailable'}</span>
+            </div>
+            {ask && v && (
+              <div className="small muted">
+                {cents(ask.price)} × {ask.size} ·{' '}
+                {v.fee || venue === 'hyperliquid' ? cents(allInPrice(v.fee, ask.price)) + ' incl. fees' : 'Fee unavailable'}
+              </div>
+            )}
+            <div className={selected ? 'small pos' : 'small'}>{reason}</div>
+          </div>
+        );
+      })}
+    </details>
+  );
+}
+
+type OpenTicket = { input?: BridgeInput; quote?: BridgeView; ticket: Ticket; recoveryOnly?: string };
 export function AutoBridge(props: Props) {
-  const [open, setOpen] = useState(false);
+  const { accountId, marketId, outcome, ticket, unavailable } = props;
+  const [open, setOpen] = useState<OpenTicket>();
+  const recoveryOnly =
+    unavailable ||
+    (!ticketCents(ticket.amount) ? 'Enter a dollar amount of at least $0.01 with up to two decimal places.' : undefined);
+  const input = unavailable ? undefined : fundedTicket(outcome, ticket.amount, ticket.venues, ticket.status);
+  // Changes to depth away from the best price shouldn't restart the debounce.
+  const key = !open && !unavailable && input?.funding.length ? JSON.stringify(input) : '';
+  const [answer, setAnswer] = useState<{ key: string; quote?: BridgeView; error?: string }>();
+  useEffect(() => {
+    if (!key) return;
+    let current = true;
+    let refresh: ReturnType<typeof setTimeout>;
+    const request = () => {
+      void api
+        .predictionAutoBridge(accountId, marketId, { kind: 'indicative', input: JSON.parse(key) as BridgeInput })
+        .then((quote) => {
+          if (current) {
+            setAnswer({ key, quote: quote ?? undefined });
+            if (quote) refresh = setTimeout(request, 20000);
+          }
+        })
+        .catch((e: Error) => {
+          if (current) {
+            setAnswer({ key, error: e.message });
+            refresh = setTimeout(request, 20000);
+          }
+        });
+    };
+    const timer = setTimeout(request, 400);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+      clearTimeout(refresh);
+    };
+  }, [key, accountId, marketId]);
+  const result = answer?.key === key ? answer : undefined;
+  const route = result?.quote?.route;
   return (
     <>
-      <Button block variant="secondary" disabled={!!props.unavailable} onClick={() => setOpen(true)}>
-        Buy across venues · Auto-bridge
-      </Button>
-      {props.unavailable && (
-        <div role="status" className="small muted">
-          {props.unavailable}
+      <div className="trade-summary" data-testid="funded-summary">
+        <div className="row spread">
+          <strong>Smart routing</strong>
+          <span className="small">Auto-bridge · Staging</span>
         </div>
+        {route ? (
+          <>
+            <div className="trade-win num">
+              {route.planned ?? route.legs.reduce((a, l) => a + Number(l.delivered ?? l.size), 0).toFixed(2)} shares
+            </div>
+            <div className="small">
+              Est. ${route.funding!.estimatedCostIncludingBridge} incl. bridging · SOR fee $
+              {route.sorFeeEstimate!.estimatedTotalFeeUsd} extra
+            </div>
+          </>
+        ) : (
+          <div className="small muted" role="status">
+            {recoveryOnly ||
+              result?.error ||
+              (!input
+                ? 'Check the amount and live asks or set limits manually.'
+                : !input.funding.length
+                  ? 'No ready source with a balance. Check funding limits.'
+                  : result
+                    ? 'Preview to sign in and compare venues.'
+                    : 'Comparing funded routes…')}
+          </div>
+        )}
+        {route?.funding?.bridges.map((b, i) => (
+          <div className="small" key={i}>
+            {name(b.sourceVenue)} → {name(b.destinationVenue)} · Bridge ${b.providerFeeUsd} · Gas ${b.originGasUsd}
+          </div>
+        ))}
+        {input && (
+          <div className="small muted">
+            Up to {input.size} shares · {cents(Number(input.maxPrice))} max each · SOR fee separate
+          </div>
+        )}
+      </div>
+      <Button
+        variant="dark"
+        block
+        data-testid="review-order"
+        onClick={() => setOpen({ input, quote: result?.quote, ticket, recoveryOnly })}
+      >
+        {recoveryOnly
+          ? 'Check saved route'
+          : (route ? 'Review' : input?.funding.length ? 'Preview' : 'Set limits for') + ' ' + outcome}
+      </Button>
+      <VenueComparison ticket={ticket} route={route} />
+      {open && (
+        <BridgeSheet
+          {...props}
+          initial={open}
+          onClose={() => {
+            setAnswer(undefined);
+            setOpen(undefined);
+          }}
+        />
       )}
-      {open && <BridgeSheet {...props} onClose={() => setOpen(false)} />}
     </>
   );
 }
-function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & { onClose: () => void }) {
+function BridgeSheet({
+  accountId,
+  marketId,
+  title,
+  outcome,
+  initial,
+  onClose,
+}: Props & { initial: OpenTicket; onClose: () => void }) {
   const top = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState(''),
-    [maxPrice, setPrice] = useState(''),
+  const [size, setSize] = useState(initial.input?.size ?? ''),
+    [maxPrice, setPrice] = useState(initial.input?.maxPrice ?? ''),
     [bps, setBps] = useState('100');
-  const [caps, setCaps] = useState<Record<string, string>>({});
+  const [caps, setCaps] = useState<Record<string, string>>(() => {
+    const caps: Record<string, string> = {};
+    for (const f of initial.input?.funding ?? []) {
+      const d = donors.find((d) => d.chain === f.sourceChainId)!;
+      caps[d.chain] = formatUnits(f.maxAmountRaw, d.decimals);
+      if (d.gas) caps[d.gas] = formatUnits(f.maxGasCostRaw!, 18);
+    }
+    return caps;
+  });
   const [addressReviewed, setAddressReviewed] = useState(false);
   const [view, setView] = useState<BridgeView | null>(null);
   const [busy, setBusy] = useState(true),
@@ -40,7 +201,17 @@ function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & {
     let current = true;
     void api
       .predictionAutoBridge(accountId, marketId, { kind: 'resume' })
-      .then((v) => {
+      .then(async (saved) => {
+        if (!current) return;
+        const v =
+          saved ??
+          initial.quote ??
+          (initial.input?.funding.length
+            ? await api.predictionAutoBridge(accountId, marketId, { kind: 'quote', input: initial.input }).catch((e: Error) => {
+                if (current) setError(e.message);
+                return null;
+              })
+            : null);
         if (current) setView(v);
       })
       .catch((e: Error) => {
@@ -55,13 +226,18 @@ function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & {
     return () => {
       current = false;
     };
-  }, [accountId, marketId]);
-  async function run(kind: BridgeCommand['kind']) {
+  }, [accountId, marketId, initial]);
+  async function run(kind: Exclude<BridgeCommand['kind'], 'indicative'>) {
     setError('');
     setBusy(true);
     try {
       let cmd: BridgeCommand;
       if (kind === 'quote' || kind === 'prepare') {
+        if (
+          initial.ticket.amount &&
+          parseUnits(size, 2) * parseUnits(maxPrice, 6) > parseUnits(initial.ticket.amount, 2) * 1000000n
+        )
+          throw new Error('Above the ticket amount. Reduce shares or price, or change the ticket.');
         const funding = donors
           .filter((d) => caps[d.chain]?.trim())
           .map((d) => ({
@@ -71,6 +247,14 @@ function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & {
             maxGasCostRaw: parseUnits(caps[d.gas] || '0', 18).toString(),
             slippageBps: Number(bps),
           }));
+        if (
+          initial.ticket.amount &&
+          funding.some((source) => {
+            const decimals = donors.find((d) => d.chain === source.sourceChainId)!.decimals;
+            return BigInt(source.maxAmountRaw) > parseUnits(initial.ticket.amount, decimals);
+          })
+        )
+          throw new Error('A bridge cap exceeds the ticket amount.');
         cmd = { kind, input: { outcome, size, maxPrice, funding } };
       } else if (kind === 'confirm') cmd = { kind, review: view!.review! };
       else cmd = { kind };
@@ -126,8 +310,12 @@ function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & {
           <span>Buy {view?.outcome ?? outcome}</span>
           <span className="small neg">Staging · Real funds</span>
         </div>
-        {!view && !recover && (
+        {!view && !recover && !busy && initial.recoveryOnly && <div>No saved route. {initial.recoveryOnly}</div>}
+        {!view && !recover && !busy && !initial.recoveryOnly && (
           <>
+            {initial.ticket.amount && (
+              <div className="small muted">Ticket limit ${initial.ticket.amount} before separate SOR billing.</div>
+            )}
             <div className="funded-order-fields">
               {field('Shares', 'shares', size, setSize, '50')}
               {field('Max $ per share', 'price', maxPrice, setPrice, '0.35')}
@@ -137,7 +325,7 @@ function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & {
             </div>
             <strong>Bridge limits</strong>
             <div className="small muted">
-              Enter a cap for each source you want to use. Leave others blank. Linked venues can still spend local balances.
+              Clear a cap to exclude that source. Local balances remain spendable. Native gas limits are separate.
             </div>
             {donors.map((d) => (
               <div className="bridge-source" key={d.chain}>
@@ -159,7 +347,12 @@ function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & {
             </div>
           </>
         )}
-        {view && <BridgeDetails view={view} />}
+        {view && (
+          <>
+            <BridgeDetails view={view} />
+            {view.outcome === outcome && <VenueComparison ticket={initial.ticket} route={view.route} />}
+          </>
+        )}
         {verifyAddress && view?.review && !recover && (
           <label className="row small">
             <input
@@ -175,7 +368,7 @@ function BridgeSheet({ accountId, marketId, title, outcome, onClose }: Props & {
         {recover && (
           <div className="notice">Check the original route before retrying. Only unsigned or finished routes can be cleared.</div>
         )}
-        {!recover && (!prepared || view?.review) && (
+        {!recover && (view || !initial.recoveryOnly) && (!prepared || view?.review) && (
           <Button
             block
             loading={busy}
@@ -281,6 +474,11 @@ function BridgeDetails({ view }: { view: BridgeView }) {
           </div>
         );
       })}
+      {route.notes?.map((note, i) => (
+        <div className="small muted" key={i}>
+          {note}
+        </div>
+      ))}
       {f.bridges.length === 0 && <div>Local balances cover this route.</div>}
       {f.bridges.map((b, i) => (
         <div key={i} className="small">
