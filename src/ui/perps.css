@@ -1,0 +1,429 @@
+/* Markets */
+.perp-filters {
+  display: grid;
+  gap: 10px;
+  padding: 12px var(--gutter);
+}
+.perp-line,
+.perp-columns {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+.perp-columns {
+  padding: 1px calc(var(--gutter) + 24px) 8px var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+.perp-row {
+  gap: 10px;
+  padding: 10px 0;
+  min-height: 61px;
+}
+.perp-row .perp-line {
+  justify-content: flex-start;
+}
+.perp-row strong {
+  font-size: 14px;
+  font-weight: 590;
+  letter-spacing: -0.018em;
+}
+.perp-row .sub {
+  display: block;
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+.perp-row .end .sub {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.perp-row .sub.pos {
+  color: var(--pos);
+}
+.perp-row .sub.neg {
+  color: var(--neg);
+}
+.perp-row > svg {
+  color: var(--dim);
+}
+.perp-row:hover > svg {
+  color: var(--ink);
+}
+.asset-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--ink);
+  font: 550 12px var(--mono);
+}
+.asset-mark svg {
+  width: 100%;
+}
+.asset-mark[data-asset='BTC'] {
+  background: #ec922c;
+  color: #fffaf4;
+}
+.asset-mark b {
+  font: 700 21px var(--font);
+  transform: rotate(13deg);
+}
+.asset-mark[data-asset='ETH'] {
+  background: #596fca;
+  color: #f4f4ff;
+}
+.asset-mark[data-asset='SOL'] {
+  background: #1e3433;
+  color: #7be3c1;
+}
+.asset-mark[data-asset='HYPE'] {
+  background: #9adcca;
+  color: #142922;
+}
+.perp-loading {
+  padding: 32px;
+}
+.perp-account {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 22px;
+}
+.perp-equity {
+  font-size: 27px;
+  letter-spacing: -0.04em;
+  font-weight: 530;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.perp-account .perp-equity {
+  margin-top: -6px;
+}
+.perp-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 4px;
+}
+.perp-actions .btn {
+  height: 36px;
+}
+.perp-record {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.perp-record .perp-line,
+.perp-account .perp-line {
+  text-transform: capitalize;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.perp-record .perp-line strong {
+  font-size: 14px;
+  text-transform: none;
+}
+.perp-record .perp-line :nth-child(2) {
+  margin-right: auto;
+}
+.perp-stats {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.perp-record .perp-stats {
+  margin-top: 10px;
+}
+.perp-stats strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* Market data */
+.perp-market .topbar {
+  height: 56px;
+  border-bottom: 1px solid var(--line);
+}
+.perp-market h1 .perp-line {
+  justify-content: flex-start;
+  gap: 10px;
+  line-height: 1.25;
+  font-size: 15px;
+}
+.perp-market h1 small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  font-weight: 450;
+  margin-top: 2px;
+}
+.perp-data {
+  min-width: 0;
+}
+.perp-quote {
+  padding: 10px 0 5px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.perp-quote > div:last-child {
+  text-align: right;
+}
+.perp-quote > div:last-child > div {
+  line-height: 30px;
+  font-family: var(--mono);
+}
+.perp-data .wallet-tabs {
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0;
+  margin-bottom: 8px;
+}
+.perp-data .wallet-tabs button {
+  padding: 8px 0;
+  font-size: 12px;
+}
+.perp-plot {
+  position: relative;
+  display: grid;
+  align-items: center;
+  aspect-ratio: 320/117;
+  cursor: crosshair;
+}
+.perp-plot svg {
+  display: block;
+  width: 100%;
+  font: 10px var(--mono);
+  fill: var(--ink-2);
+}
+.perp-range {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 2px 5px;
+  background: var(--surface-2);
+  font-size: 11px;
+  pointer-events: none;
+}
+.perp-chart-controls {
+  margin-top: 7px;
+}
+.perp-chart-controls button {
+  font: 11px var(--mono);
+  min-width: 35px;
+}
+.perp-oracle {
+  text-align: right;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.perp-feed {
+  margin: 10px 0;
+}
+.perp-book {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  font-size: 11.5px;
+}
+.perp-book .label {
+  margin-bottom: 5px;
+}
+.perp-book button {
+  position: relative;
+  border: none;
+  background: none;
+  width: 100%;
+  padding: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.perp-book button:hover {
+  background: var(--surface-2);
+}
+.perp-depth {
+  position: absolute;
+  right: 0;
+  top: 1px;
+  bottom: 1px;
+  background: var(--yes-soft);
+}
+.perp-book > div + div .perp-depth {
+  background: var(--no-soft);
+  right: auto;
+  left: 0;
+}
+
+/* Order ticket */
+.perp-ticket {
+  --direction: var(--pos);
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-strong);
+  min-width: 0;
+}
+.perp-ticket[data-side='sell'] {
+  --direction: var(--neg);
+}
+.perp-side {
+  gap: 6px;
+  padding: 0;
+  background: none;
+}
+.perp-side button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 35px;
+  background: var(--surface-2);
+  font-size: 13px;
+}
+.perp-side button:last-child svg {
+  transform: scaleY(-1);
+}
+.perp-side button[aria-pressed='true'] {
+  color: var(--direction);
+  background: color-mix(in srgb, var(--direction) 16%, var(--bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--direction) 40%, transparent);
+}
+.perp-ticket select {
+  color-scheme: dark;
+  background: var(--surface);
+  font-size: 12px;
+}
+.perp-ticket input {
+  accent-color: var(--direction);
+  cursor: pointer;
+}
+.perp-leverage {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.perp-leverage input {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  height: 23px;
+}
+.perp-leverage strong {
+  color: var(--ink);
+  min-width: 25px;
+  text-align: right;
+}
+.perp-input {
+  font-size: 12px;
+  cursor: text;
+}
+.perp-input input {
+  cursor: text;
+  text-align: right;
+  font-size: 16px;
+}
+.perp-options {
+  font-size: 12px;
+  color: var(--ink-2);
+  min-height: 24px;
+}
+.perp-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.perp-options input {
+  margin: 0;
+}
+.perp-options label:has(:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
+.perp-ticket .btn[type='submit'] {
+  background: var(--direction);
+  color: var(--on-accent);
+  font-weight: 600;
+  white-space: normal;
+}
+.perp-ticket .btn[type='submit']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--direction) 87%, var(--ink));
+}
+.perp-ticket .btn[type='submit']:disabled {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.perp-ticket .panel {
+  overflow-wrap: anywhere;
+}
+.perp-ticket .panel .btn {
+  white-space: normal;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.perp-history .perp-line {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.perp-history .perp-line:has(> :nth-child(3)) {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+.perp-history .perp-line > :last-child {
+  text-align: right;
+}
+.perp-history .perp-line > :nth-child(2):not(:last-child) {
+  text-align: center;
+}
+@media (min-width: 800px) {
+  .perp-data .wallet-tabs {
+    justify-content: flex-start;
+    gap: 26px;
+    margin-top: 14px;
+  }
+  .perp-plot svg {
+    font-size: 8px;
+  }
+  .perp-ticket {
+    position: sticky;
+    top: 0;
+  }
+
+  body.tab #root:has(.perp-market) {
+    width: min(960px, 96vw);
+    height: clamp(580px, 90vh, 820px);
+    margin: 5vh auto;
+  }
+  .perp-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 24px;
+    align-items: start;
+  }
+  .perp-market .perp-workspace {
+    padding: 16px 24px 24px;
+  }
+  .perp-ticket {
+    margin-top: 0;
+    padding: 0 0 0 20px;
+    border-top: none;
+    border-left: 1px solid var(--line-strong);
+    gap: 12px;
+  }
+  .perp-quote {
+    padding: 0 0 16px;
+  }
+  .perp-book {
+    font-size: 13px;
+  }
+}

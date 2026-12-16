@@ -2,7 +2,7 @@ import { navigate, useRoute } from '../lib/router';
 import { cachedEvent } from '../lib/predictCache';
 import { Empty, Screen, TopBar } from '../components/ui';
 import { Icon } from '../components/Icon';
-import { compactUsd, pct } from './Predict';
+import { compactUsd, pct, Thumb } from './Predict';
 
 /** Outcomes of a grouped event (e.g. price ladders, multi-candidate races). */
 export function PredictEvent() {
@@ -10,7 +10,7 @@ export function PredictEvent() {
   const event = cachedEvent(route.query.get('id') ?? '');
   if (!event) {
     return (
-      <Screen>
+      <Screen className="predictions">
         <TopBar title="Event" />
         <div className="screen-body">
           <Empty title="This event isn't loaded">
@@ -24,11 +24,11 @@ export function PredictEvent() {
   }
   const outcomes = [...event.outcomes].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
   return (
-    <Screen>
+    <Screen className="predictions">
       <TopBar title="Event" />
       <div className="screen-body stack" style={{ gap: 10 }}>
         <div className="row" style={{ alignItems: 'flex-start' }}>
-          {event.image && <img className="market-thumb" src={event.image} alt="" style={{ width: 48, height: 48 }} />}
+          <Thumb image={event.image} title={event.title} />
           <div>
             <div className="market-title">{event.title}</div>
             <div className="small muted">

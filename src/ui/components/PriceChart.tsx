@@ -74,13 +74,15 @@ export function PriceChart({
     }
     return Math.abs(series[a].t - t) <= Math.abs(series[b].t - t) ? a : b;
   };
-  const move = (e: PointerEvent) => {
-    // Hover only scrubs with a mouse; touch and pen scrub while pressed.
-    if (e.pointerType !== 'mouse' && e.buttons === 0) return;
-    const i = pointAt(e);
+  const inspect = (i: number) => {
     if (i === scrub) return;
     setScrub(i);
     onScrub?.(series[i]);
+  };
+  const move = (e: PointerEvent) => {
+    // Hover only scrubs with a mouse; touch and pen scrub while pressed.
+    if (e.pointerType !== 'mouse' && e.buttons === 0) return;
+    inspect(pointAt(e));
   };
   const end = () => {
     if (scrub === undefined) return;
@@ -95,12 +97,28 @@ export function PriceChart({
     <div className="price-chart-wrap">
       <div
         ref={plot}
+        role="slider"
+        aria-label="Inspect probability history"
+        aria-valuemin={0}
+        aria-valuemax={series.length - 1}
+        aria-valuenow={active ? scrub : series.length - 1}
+        aria-valuetext={new Date((active ?? last).t).toLocaleString() + ' · ' + Math.round((active ?? last).price * 100) + '%'}
+        tabIndex={0}
+        onBlur={end}
+        onKeyDown={(e) => {
+          const index = active && scrub != null ? scrub : series.length - 1;
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') inspect(Math.max(0, index - 1));
+          else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') inspect(Math.min(series.length - 1, index + 1));
+          else if (e.key === 'Home') inspect(0);
+          else if (e.key === 'End') inspect(series.length - 1);
+          else if (e.key === 'Escape') end();
+          else return;
+          e.preventDefault();
+        }}
         className={`price-chart-plot ${active ? 'scrubbing' : ''}`}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
-          const i = pointAt(e);
-          setScrub(i);
-          onScrub?.(series[i]);
+          inspect(pointAt(e));
         }}
         onPointerMove={move}
         onPointerUp={(e) => e.pointerType !== 'mouse' && end()}

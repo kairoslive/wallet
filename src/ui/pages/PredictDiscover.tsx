@@ -205,7 +205,7 @@ export function PredictDiscover() {
   const key = catalogKey(url, 'list', JSON.stringify(query));
 
   return (
-    <Screen>
+    <Screen className="predictions">
       <TopBar
         title="Discover"
         onBack={() => back('/predict')}
@@ -501,7 +501,7 @@ export function PredictDiscoverEvent() {
   );
   const event = data?.event;
   return (
-    <Screen>
+    <Screen className="predictions">
       <TopBar title="Event" onBack={() => back(DISCOVER)} />
       <div className="screen-body stack catalog-detail">
         {!enabled && <Empty title="Prediction markets are off" />}
@@ -565,7 +565,7 @@ export function PredictDiscoverMarket() {
   const eventId = data?.event.id ?? route.query.get('event');
   const goBack = () => back(eventId ? `${EVENT}?${new URLSearchParams({ id: eventId })}` : DISCOVER);
   return (
-    <Screen>
+    <Screen className="predictions">
       <TopBar title="Market" onBack={goBack} />
       <div className="screen-body stack catalog-detail">
         {!enabled && <Empty title="Prediction markets are off" />}

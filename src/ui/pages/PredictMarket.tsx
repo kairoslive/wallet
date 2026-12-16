@@ -41,7 +41,7 @@ import { Icon } from '../components/Icon';
 import { OrderbookSheet, type BookPick } from '../components/OrderbookSheet';
 import type { FeedStatus } from '../components/useOrderbook';
 import { useMarketVenues, type MarketSide, type SideVenue } from '../components/useMarketVenues';
-import { cents, pct, perpsUsdc, shortfallText, venueHold, venueShortfall, venueStatus, VenueSheet } from './Predict';
+import { cents, pct, Thumb, perpsUsdc, shortfallText, venueHold, venueShortfall, venueStatus, VenueSheet } from './Predict';
 
 /** Chart ranges. Short ones use 1-minute buckets and refresh every minute; candles use wider buckets. */
 const RANGES = [
@@ -74,6 +74,12 @@ const midpoint = (bid?: number, ask?: number) => (bid !== undefined && ask !== u
 
 export function PredictMarket() {
   const route = useRoute();
+  return <MarketScreen key={route.query.toString()} />;
+}
+
+function MarketScreen() {
+  const route = useRoute();
+  const [chosen, setOutcome] = useState<string>();
   const id = route.query.get('id') ?? '';
   const catalogToken = route.query.get('token');
   const { account } = useWallet();
@@ -93,8 +99,8 @@ export function PredictMarket() {
 
   if (error && !market) {
     return (
-      <Screen>
-        <TopBar title="" />
+      <Screen className="predictions prediction-detail">
+        <TopBar title="Predictions" />
         <div className="screen-body">
           <ErrorNote error={error} />
         </div>
@@ -103,8 +109,8 @@ export function PredictMarket() {
   }
   if (!market) {
     return (
-      <Screen>
-        <TopBar title="" />
+      <Screen className="predictions prediction-detail">
+        <TopBar title="Predictions" />
         <div className="screen-body stack" style={{ gap: 14 }}>
           <div className="skeleton" style={{ height: 44, width: '80%' }} />
           <div className="skeleton" style={{ height: 36, width: 120 }} />
@@ -118,7 +124,7 @@ export function PredictMarket() {
   const catalogOutcomeIndex = catalogToken ? market.tokens.findIndex((t) => t.tokenId === catalogToken) : 0;
   if (catalogOutcomeIndex < 0) {
     return (
-      <Screen>
+      <Screen className="predictions prediction-detail">
         <TopBar title="Market" />
         <div className="screen-body stack">
           <ErrorNote error="This venue no longer lists the selected outcome." />
@@ -130,54 +136,80 @@ export function PredictMarket() {
     );
   }
 
-  const chartSide = venues.sides[catalogOutcomeIndex];
+  // The ticket, history and order book should all refer to the same outcome.
+  const requested = chosen ?? (catalogToken ? market.tokens[catalogOutcomeIndex].outcome : route.query.get('outcome'));
+  const outcomeIndex = Math.max(
+    0,
+    market.tokens.findIndex((t) => t.outcome.toLowerCase() === requested?.toLowerCase()),
+  );
+  const outcome = market.tokens[outcomeIndex]?.outcome ?? 'Yes';
+  const chartSide = venues.sides[outcomeIndex];
   // Across every venue: the best bid and the best ask, so the price is the market's, not one venue's.
-  const livePrice = midpoint(chartSide?.bestBid?.price, chartSide?.bestAsk?.price) ?? market.tokens[catalogOutcomeIndex]?.price;
+  const livePrice = midpoint(chartSide?.bestBid?.price, chartSide?.bestAsk?.price) ?? market.tokens[outcomeIndex]?.price;
 
   return (
-    <Screen>
+    <Screen className="predictions prediction-detail">
       <TopBar
-        title=""
+        title="Predictions"
         right={
-          <button
-            className="icon-btn"
-            aria-label="Order book"
-            title="Order book"
-            onClick={() => setShowBook(true)}
-            data-testid="open-orderbook"
-          >
-            <Icon name="book" />
-          </button>
+          <div className="row">
+            <span className="price-feed small muted" role="status">
+              <span className={`live-dot ${venues.feed}`} aria-hidden="true" />
+              {venues.feed === 'live'
+                ? 'Live'
+                : venues.feed === 'waiting'
+                  ? 'Delayed'
+                  : venues.feed === 'offline'
+                    ? 'Offline'
+                    : 'Connecting'}
+            </span>
+            <button
+              className="chip"
+              aria-label="Order book"
+              title="Order book"
+              onClick={() => setShowBook(true)}
+              data-testid="open-orderbook"
+            >
+              <Icon name="book" size={15} /> Order book
+            </button>
+          </div>
         }
       />
-      <div className="screen-body stack market-screen" style={{ gap: 16 }}>
-        <MarketHeader market={market} />
-        <ResolvedBanner market={market} />
-        <ChartSection market={market} livePrice={livePrice} outcomeIndex={catalogOutcomeIndex} showOutcome={!!catalogToken} />
-        {holdings && (
-          <YourPosition
-            market={market}
-            sides={venues.sides}
-            holdings={holdings}
-            onSell={(outcome) => setSellRequest({ outcome, n: (sellRequest?.n ?? 0) + 1 })}
-          />
-        )}
+      <div className="screen-body market-screen">
+        <div className="stack prediction-analysis">
+          <MarketHeader market={market} />
+          <ResolvedBanner market={market} />
+          <ChartSection market={market} livePrice={livePrice} outcomeIndex={outcomeIndex} />
+          {holdings && (
+            <YourPosition
+              market={market}
+              sides={venues.sides}
+              holdings={holdings}
+              onSell={(outcome) => setSellRequest({ outcome, n: (sellRequest?.n ?? 0) + 1 })}
+            />
+          )}
+        </div>
         <TradePanel
-          key={`${market.marketId}/${catalogToken ?? ''}`}
           market={market}
+          outcome={outcome}
+          setOutcome={setOutcome}
           sides={venues.sides}
           feed={venues.feed}
           holdings={holdings}
-          onOpenBook={() => setShowBook(true)}
           pick={pick}
           sellRequest={sellRequest}
         />
-        {accountId && <PositionTools accountId={accountId} market={market} initialToken={catalogToken ?? undefined} />}
-        <About market={market} />
+        <div className="stack prediction-extras">
+          {accountId && (
+            <PositionTools accountId={accountId} market={market} initialToken={market.tokens[outcomeIndex]?.tokenId} />
+          )}
+          <About market={market} />
+        </div>
       </div>
       {showBook && (
         <OrderbookSheet
           market={market}
+          initialOutcome={outcome}
           book={venues.primaryBook}
           feed={venues.sides[0]?.venues[0]?.feed ?? 'connecting'}
           onClose={() => setShowBook(false)}
@@ -194,9 +226,11 @@ export function PredictMarket() {
 function MarketHeader({ market }: { market: MarketDetail }) {
   return (
     <div className="market-head">
-      {market.image ? <img className="market-head-thumb" src={market.image} alt="" /> : <span className="market-head-thumb" />}
+      <Thumb image={market.image} title={market.title} />
       <div style={{ minWidth: 0 }}>
-        {market.eventTitle && <div className="market-head-event ellipsis">{market.eventTitle}</div>}
+        {market.eventTitle && market.eventTitle !== market.title && (
+          <div className="market-head-event ellipsis">{market.eventTitle}</div>
+        )}
         <h1 className="market-title" data-testid="market-title">
           {market.title}
         </h1>
@@ -225,28 +259,25 @@ function scrubTime(t: number, hours: number): string {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function ChartSection({
-  market,
-  livePrice,
-  outcomeIndex,
-  showOutcome,
-}: {
-  market: MarketDetail;
-  livePrice?: number;
-  outcomeIndex: number;
-  showOutcome: boolean;
-}) {
+function ChartSection({ market, livePrice, outcomeIndex }: { market: MarketDetail; livePrice?: number; outcomeIndex: number }) {
   const [range, setRange] = useState<Range>(RANGES[3]);
   const [mode, setMode] = useState<'line' | 'candles'>('line');
   const [scrub, setScrub] = useState<ScrubPoint>();
-  const { data: history } = useHistory(market.marketId, range.hours, range.tf, {
+  useEffect(() => setScrub(undefined), [outcomeIndex]);
+  const { data: history, error: historyError } = useHistory(market.marketId, range.hours, range.tf, {
     refreshMs: range.tf === 60 ? 60_000 : undefined,
-    outcomeIndex: showOutcome ? outcomeIndex : undefined,
+    outcomeIndex,
   });
-  const { data: candles } = useCandles(mode === 'candles' ? market.marketId : undefined, range.hours, range.candleTf, {
-    refreshMs: range.candleTf <= 300 ? 60_000 : undefined,
-    outcomeIndex: showOutcome ? outcomeIndex : undefined,
-  });
+  const { data: candles, error: candlesError } = useCandles(
+    mode === 'candles' ? market.marketId : undefined,
+    range.hours,
+    range.candleTf,
+    {
+      refreshMs: range.candleTf <= 300 ? 60_000 : undefined,
+      outcomeIndex,
+    },
+  );
+  const chartError = mode === 'candles' ? candlesError : historyError;
   const price = scrub?.price ?? livePrice ?? history?.at(-1)?.price;
   const base = history?.[0]?.price;
   const change = price !== undefined && base !== undefined && history && history.length > 1 ? price - base : undefined;
@@ -257,11 +288,11 @@ function ChartSection({
   const c = scrub?.candle;
 
   return (
-    <div>
+    <div className="prediction-chart">
       <div className="price-head">
         <div className="price-big num" aria-live="polite">
           {pct(price)}
-          <span className="price-big-unit">{showOutcome ? market.tokens[outcomeIndex]?.outcome : 'chance'}</span>
+          <span className="price-big-unit">{market.tokens[outcomeIndex]?.outcome ?? 'chance'}</span>
         </div>
         <div className={`price-change num ${change === undefined ? 'muted' : up ? 'pos' : 'neg'}`}>
           {c ? (
@@ -278,14 +309,23 @@ function ChartSection({
           )}
         </div>
       </div>
-      {mode === 'candles' ? (
+      {chartError ? (
+        <div className="price-chart price-chart-empty muted small" role="status">
+          Chart unavailable. Try another time range.
+        </div>
+      ) : mode === 'candles' ? (
         candles ? (
-          <PriceChart points={[]} candles={candles} onScrub={setScrub} />
+          <PriceChart key={range.key + 'candles' + outcomeIndex} points={[]} candles={candles} onScrub={setScrub} />
         ) : (
           <div className="skeleton price-chart" />
         )
       ) : history ? (
-        <PriceChart points={points} color={up ? 'var(--yes)' : 'var(--no)'} onScrub={setScrub} />
+        <PriceChart
+          key={range.key + 'line' + outcomeIndex}
+          points={points}
+          color={up ? 'var(--yes)' : 'var(--no)'}
+          onScrub={setScrub}
+        />
       ) : (
         <div className="skeleton price-chart" />
       )}
@@ -297,7 +337,10 @@ function ChartSection({
               role="tab"
               aria-selected={range.key === r.key}
               className={range.key === r.key ? 'active' : ''}
-              onClick={() => setRange(r)}
+              onClick={() => {
+                setScrub(undefined);
+                setRange(r);
+              }}
             >
               {r.key}
             </button>
@@ -308,7 +351,10 @@ function ChartSection({
           aria-label={mode === 'line' ? 'Show candles' : 'Show line'}
           title={mode === 'line' ? 'Candles' : 'Line'}
           aria-pressed={mode === 'candles'}
-          onClick={() => setMode(mode === 'line' ? 'candles' : 'line')}
+          onClick={() => {
+            setScrub(undefined);
+            setMode(mode === 'line' ? 'candles' : 'line');
+          }}
           data-testid="chart-mode"
         >
           <Icon name={mode === 'line' ? 'candles' : 'chart'} size={18} />
@@ -473,7 +519,8 @@ function TradePanel({
   sides,
   feed,
   holdings,
-  onOpenBook,
+  outcome,
+  setOutcome,
   pick,
   sellRequest,
 }: {
@@ -481,7 +528,8 @@ function TradePanel({
   sides: MarketSide[];
   feed: FeedStatus;
   holdings?: Record<string, Record<string, number>>;
-  onOpenBook: () => void;
+  outcome: string;
+  setOutcome: (outcome: string) => void;
   pick?: BookPick & { n: number };
   sellRequest?: { outcome: string; n: number };
 }) {
@@ -489,15 +537,8 @@ function TradePanel({
   const accountId = account?.evmAddress ? account.id : undefined;
   const { data: status, reload } = useTradingStatus(accountId);
   const route = useRoute();
-  const outcomes = market.tokens.map((t) => t.outcome);
   // Positions link here with ?side=sell&outcome=Yes to start a sell (or buy more) of that outcome.
   const [side, setSide] = useState<Side>(route.query.get('side') === 'sell' ? 'sell' : 'buy');
-  const [outcome, setOutcome] = useState(
-    market.tokens.find((t) => t.tokenId === route.query.get('token'))?.outcome ??
-      outcomes.find((o) => o.toLowerCase() === route.query.get('outcome')?.toLowerCase()) ??
-      outcomes[0] ??
-      'Yes',
-  );
   const [kind, setKind] = useState<OrderKind>('market');
   const [tif, setTif] = useState<TimeInForce>('GTC');
   const [amount, setAmount] = useState('');
@@ -707,9 +748,9 @@ function TradePanel({
   const quick = side === 'buy' ? [5, 20, 100] : [];
 
   return (
-    <div className="trade stack" style={{ gap: 14 }}>
+    <div className="trade stack">
       <div className="row" style={{ justifyContent: 'space-between' }}>
-        <div className="side-tabs" role="tablist" aria-label="Side">
+        <div className="wallet-switch" role="tablist" aria-label="Side">
           {(['buy', 'sell'] as const).map((s) => (
             <button
               key={s}
@@ -743,6 +784,7 @@ function TradePanel({
           return (
             <button
               key={s.name}
+              title={s.name}
               className={`outcome-btn ${toneOf(market, s.name)} ${outcome === s.name ? 'selected' : ''}`}
               onClick={() => setOutcome(s.name)}
               aria-pressed={outcome === s.name}
@@ -815,7 +857,7 @@ function TradePanel({
       </div>
 
       {kind === 'limit' && (
-        <div className="row" style={{ gap: 10, alignItems: 'flex-end' }}>
+        <div className="prediction-limit">
           <Field label="Limit price (¢)" htmlFor="trade-price">
             <input
               id="trade-price"
@@ -943,14 +985,6 @@ function TradePanel({
           {side === 'buy' ? `Buy ${outcome}` : `Sell ${outcome}`}
         </Button>
       )}
-      <button type="button" className="book-strip" onClick={onOpenBook}>
-        <span className={`live-dot ${feed}`} aria-hidden="true" />
-        <span className="muted">{feed === 'live' ? 'Live prices' : feed === 'waiting' ? 'Prices delayed' : 'Connecting…'}</span>
-        <span className="spacer" />
-        <span className="link-btn small row nowrap" style={{ gap: 4, flexShrink: 0 }}>
-          <Icon name="book" size={14} /> Order book
-        </span>
-      </button>
       {venueOpen && account && status && (
         <VenueSheet
           venue={venueOpen}
@@ -2010,7 +2044,7 @@ function OrderSheet({
 
   if (done) {
     return (
-      <Sheet title="" onClose={onClose}>
+      <Sheet title="Predictions" onClose={onClose}>
         <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
           <div className="exec-hero done">
             <span className="exec-mark" aria-hidden>

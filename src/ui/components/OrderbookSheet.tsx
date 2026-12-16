@@ -23,19 +23,23 @@ const STATUS_TEXT: Record<FeedStatus, string> = {
 /** Live order book for one outcome: asks above the spread, bids below, with depth bars. */
 export function OrderbookSheet({
   market,
+  initialOutcome,
   book,
   feed,
   onClose,
   onPick,
 }: {
   market: MarketDetail;
+  initialOutcome?: string;
   book?: BookState;
   feed: FeedStatus;
   onClose: () => void;
   onPick?: (p: BookPick) => void;
 }) {
   const names = book?.outcomes.map((o) => o.name) ?? market.tokens.map((t) => t.outcome);
-  const [outcome, setOutcome] = useState(names[0] ?? 'Yes');
+  const [outcome, setOutcome] = useState(
+    names.find((name) => name.toLowerCase() === initialOutcome?.toLowerCase()) ?? names[0] ?? 'Yes',
+  );
   const ob = book?.outcomes.find((o) => o.name === outcome);
   const asks = (ob?.asks ?? []).slice(0, DEPTH);
   const bids = (ob?.bids ?? []).slice(0, DEPTH);
@@ -59,9 +63,9 @@ export function OrderbookSheet({
       onClose={onClose}
     >
       <div className="stack" style={{ gap: 10 }} data-testid="orderbook">
-        <div className="segmented">
+        <div className="wallet-switch" role="group" aria-label="Book outcome">
           {names.map((n) => (
-            <button key={n} className={outcome === n ? 'active' : ''} onClick={() => setOutcome(n)}>
+            <button key={n} aria-pressed={outcome === n} onClick={() => setOutcome(n)}>
               {n}
             </button>
           ))}

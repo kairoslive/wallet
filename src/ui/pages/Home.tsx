@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import type { Portfolio } from '../../core/wallet/service';
 import type { Account, Network, TxRecord } from '../../core/types';
 import { formatAmount, formatUsd, shortAddress } from '../../core/format';
@@ -16,6 +16,8 @@ export function Home() {
   const routeTab = route.query.get('tab') === 'activity' ? 'activity' : 'tokens';
   const [tab, setTab] = useState<'tokens' | 'activity'>(routeTab);
   useEffect(() => setTab(routeTab), [routeTab]);
+  const [query, setQuery] = useState<string>();
+  const [hidden, setHidden] = useState(() => localStorage.getItem('hideBalances') === '1');
   const [portfolio, setPortfolio] = useState<Portfolio>();
   const [loading, setLoading] = useState(false);
   const [sheet, setSheet] = useState<'accounts' | 'network'>();
@@ -73,17 +75,19 @@ export function Home() {
 
   if (!account) return null;
   const supportsSwap = selectedNetwork === 'all' || !!network?.lifiChainId;
-  const actionCount = state.settings.apis.kairosEnabled ? 6 : 4;
+  const search = query?.trim().toLowerCase() ?? '';
+  const shown = balances.filter(
+    (b) =>
+      !search ||
+      [b.symbol, b.name, b.address, networks.find((n) => n.id === b.networkId)?.name].some((value) =>
+        value?.toLowerCase().includes(search),
+      ),
+  );
 
   return (
-    <div className="screen">
+    <div className="screen wallet-home">
       <div className="topbar">
-        <button
-          className="chip"
-          style={{ border: 'none', paddingLeft: 6 }}
-          onClick={() => setSheet('accounts')}
-          aria-label="Switch account"
-        >
+        <button className="chip wallet-account" onClick={() => setSheet('accounts')} aria-label="Switch account">
           <Avatar seed={account.evmAddress ?? account.solanaAddress ?? account.id} size={26} />
           <span className="ellipsis" style={{ maxWidth: 120 }}>
             {account.name}
@@ -104,11 +108,22 @@ export function Home() {
         </button>
       </div>
 
-      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-        <div className="balance frame-ticks">
-          <span className="ticks" aria-hidden="true" />
+      <div className="home-scroll">
+        <div className="balance">
           <div className="eyebrow">
-            <span className="label">Portfolio value</span>
+            <div className="row">
+              <span className="label">Portfolio value</span>
+              <button
+                className="icon-btn"
+                aria-label={hidden ? 'Show balances' : 'Hide balances'}
+                onClick={() => {
+                  localStorage.setItem('hideBalances', hidden ? '0' : '1');
+                  setHidden(!hidden);
+                }}
+              >
+                <Icon name={hidden ? 'eyeOff' : 'eye'} size={15} />
+              </button>
+            </div>
             <button className="network-switch label" onClick={() => setSheet('network')} aria-label="Select network">
               {network ? <NetworkDot network={network} size={6} /> : <Icon name="layers" size={12} />}
               <span className="ellipsis">{network?.name ?? 'All networks'}</span>
@@ -116,7 +131,9 @@ export function Home() {
             </button>
           </div>
           <div className="total num" data-testid="total-balance">
-            {portfolio ? (
+            {hidden ? (
+              '••••••'
+            ) : portfolio ? (
               formatUsd(total, { hero: true })
             ) : (
               <span className="skeleton" style={{ display: 'inline-block', width: 140, height: 36 }} />
@@ -125,7 +142,7 @@ export function Home() {
           <AddressLine account={account} network={network} />
         </div>
 
-        <div className="actions" style={{ '--cols': actionCount <= 4 ? actionCount : 3 } as CSSProperties}>
+        <div className="actions">
           <Action icon="send" label="Send" onClick={() => navigate('/send', { network: network?.id })} />
           <Action icon="receive" label="Receive" onClick={() => navigate('/receive', { network: network?.id })} />
           <Action icon="swap" label="Swap" disabled={!supportsSwap} onClick={() => navigate('/swap', { network: network?.id })} />
@@ -135,16 +152,23 @@ export function Home() {
             disabled={!supportsSwap}
             onClick={() => navigate('/swap', { mode: 'bridge', network: network?.id })}
           />
-          {state.settings.apis.kairosEnabled && <Action icon="predict" label="Predict" onClick={() => navigate('/predict')} />}
-          {state.settings.apis.kairosEnabled && <Action icon="perps" label="Perps" onClick={() => navigate('/perps')} />}
         </div>
+        {state.settings.apis.kairosEnabled && (
+          <div className="market-actions">
+            <Action icon="perps" label="Perps" onClick={() => navigate('/perps')} />
+            <Action icon="predict" label="Predict" onClick={() => navigate('/predict')} />
+          </div>
+        )}
 
-        <div className="tabs" role="tablist">
+        <div className="tabs wallet-tabs" role="tablist" aria-label="Portfolio">
           <button
             role="tab"
             aria-selected={tab === 'tokens'}
             className={tab === 'tokens' ? 'active' : ''}
-            onClick={() => setTab('tokens')}
+            onClick={() => {
+              setTab('tokens');
+              setQuery(undefined);
+            }}
           >
             Tokens
           </button>
@@ -152,11 +176,22 @@ export function Home() {
             role="tab"
             aria-selected={tab === 'activity'}
             className={tab === 'activity' ? 'active' : ''}
-            onClick={() => setTab('activity')}
+            onClick={() => {
+              setTab('activity');
+              setQuery(undefined);
+            }}
           >
             Activity
           </button>
           <div className="spacer" />
+          <button
+            className="icon-btn"
+            aria-label={'Search ' + tab}
+            aria-expanded={query !== undefined}
+            onClick={() => setQuery(query === undefined ? '' : undefined)}
+          >
+            <Icon name="search" size={16} />
+          </button>
           {tab === 'tokens' && (
             <button className="icon-btn" aria-label="Refresh balances" onClick={() => void load()} disabled={loading}>
               {loading ? <Spinner size={14} /> : <Icon name="refresh" size={16} />}
@@ -164,7 +199,25 @@ export function Home() {
           )}
         </div>
 
-        <div style={{ padding: '0 20px 16px' }}>
+        <div className="wallet-list">
+          {query !== undefined && (
+            <div className="wallet-search">
+              <Icon name="search" size={16} />
+              <input
+                autoFocus
+                aria-label={'Filter ' + tab}
+                placeholder={tab === 'tokens' ? 'Token, network or address' : 'Transaction, network or hash'}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setQuery(undefined);
+                }}
+              />
+              <button className="icon-btn" aria-label="Close search" onClick={() => setQuery(undefined)}>
+                <Icon name="close" size={15} />
+              </button>
+            </div>
+          )}
           {tab === 'tokens' ? (
             <>
               {failing.length > 0 && (
@@ -174,7 +227,12 @@ export function Home() {
                 </div>
               )}
               <div className="list" data-testid="token-list">
-                {balances.map((b) => {
+                {portfolio && !shown.length && (
+                  <Empty title={search ? 'No matching tokens' : 'No tokens here'}>
+                    {search ? 'Try a different symbol or network.' : 'Receive funds or add a token to get started.'}
+                  </Empty>
+                )}
+                {shown.map((b) => {
                   const n = networks.find((x) => x.id === b.networkId);
                   return (
                     <button
@@ -192,9 +250,15 @@ export function Home() {
                       </div>
                       <div className="end">
                         <div className="num" style={{ fontWeight: 550 }}>
-                          {formatAmount(b.balance, b.decimals)}
+                          {hidden ? '••••' : b.valueUsd == null ? formatAmount(b.balance, b.decimals) : formatUsd(b.valueUsd)}
                         </div>
-                        <div className="sub num">{formatUsd(b.valueUsd)}</div>
+                        <div className="sub num">
+                          {hidden
+                            ? '••••'
+                            : b.valueUsd == null
+                              ? 'Unpriced'
+                              : formatAmount(b.balance, b.decimals) + ' ' + b.symbol}
+                        </div>
                       </div>
                     </button>
                   );
@@ -208,7 +272,13 @@ export function Home() {
               </div>
             </>
           ) : (
-            <Activity account={account} networkId={selectedNetwork === 'all' ? undefined : selectedNetwork} networks={networks} />
+            <Activity
+              key={account.id + selectedNetwork}
+              search={search}
+              account={account}
+              networkId={selectedNetwork === 'all' ? undefined : selectedNetwork}
+              networks={networks}
+            />
           )}
         </div>
       </div>
@@ -240,8 +310,9 @@ function Action({
 }) {
   return (
     <button className="action" onClick={onClick} disabled={disabled}>
-      <Icon name={icon} size={15} />
+      <Icon name={icon} size={18} strokeWidth={1.8} />
       {label}
+      {(icon === 'perps' || icon === 'predict') && <Icon name="chevronRight" size={14} />}
     </button>
   );
 }
@@ -279,16 +350,27 @@ function SkeletonRows() {
   );
 }
 
-function timeAgo(ts: number): string {
-  if (!ts) return '';
-  const s = Math.max(0, (Date.now() - ts) / 1000);
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+function dayLabel(ts: number) {
+  if (!ts) return 'Unknown date';
+  const date = new Date(ts);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return 'Today';
+  now.setDate(now.getDate() - 1);
+  if (date.toDateString() === now.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function Activity({ account, networkId, networks }: { account: Account; networkId?: string; networks: Network[] }) {
+function Activity({
+  account,
+  networkId,
+  networks,
+  search,
+}: {
+  account: Account;
+  networkId?: string;
+  networks: Network[];
+  search: string;
+}) {
   const [txs, setTxs] = useState<TxRecord[]>();
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -317,6 +399,13 @@ function Activity({ account, networkId, networks }: { account: Account; networkI
   }, [account.id, networkId]);
 
   const failing = Object.keys(errors);
+  const matches = txs?.filter(
+    (tx) =>
+      !search ||
+      [tx.title, tx.kind, tx.hash, tx.symbol, networks.find((n) => n.id === tx.networkId)?.name].some((value) =>
+        value?.toLowerCase().includes(search),
+      ),
+  );
   return (
     <div data-testid="activity-list">
       {failing.length > 0 && (
@@ -339,38 +428,46 @@ function Activity({ account, networkId, networks }: { account: Account; networkI
         <Empty title="No activity yet">Transactions you send and receive will show up here.</Empty>
       )}
       <div className="list">
-        {txs?.map((t) => {
+        {!!txs?.length && !matches?.length && !loading && (
+          <Empty title="No matching transactions">Try a different network or transaction hash.</Empty>
+        )}
+        {matches?.map((t, i) => {
           const n = networks.find((x) => x.id === t.networkId);
           const sign = t.direction === 'in' ? '+' : t.direction === 'out' ? '−' : '';
+          const day = dayLabel(t.timestamp);
           return (
-            <button
-              key={`${t.networkId}:${t.hash}`}
-              className="list-item"
-              onClick={() => navigate('/tx', { hash: t.hash, network: t.networkId })}
-            >
-              <span className="token-icon">
-                <span className="face" style={{ background: 'var(--surface)', color: 'var(--ink-2)' }}>
-                  <Icon name={kindIcon(t)} size={16} />
+            <Fragment key={`${t.networkId}:${t.hash}`}>
+              {(i === 0 || dayLabel(matches[i - 1].timestamp) !== day) && <h2 className="label activity-day">{day}</h2>}
+              <button className="list-item" onClick={() => navigate('/tx', { hash: t.hash, network: t.networkId })}>
+                <span className="token-icon">
+                  <span className="face" style={{ background: 'var(--surface)', color: 'var(--ink-2)' }}>
+                    <Icon name={kindIcon(t)} size={16} />
+                  </span>
+                  {n && <span className="net" style={{ background: n.color }} />}
                 </span>
-                {n && <span className="net" style={{ background: n.color }} />}
-              </span>
-              <div className="main">
-                <div className="title ellipsis">{t.title}</div>
-                <div className="sub row" style={{ gap: 6 }}>
-                  <span>{timeAgo(t.timestamp)}</span>
-                  <StatusPill status={t.status} />
-                  {t.kind === 'bridge' && t.bridge?.status === 'PENDING' && t.status === 'confirmed' && (
-                    <span className="status-pill pending">Bridging</span>
-                  )}
+                <div className="main">
+                  <div className="title ellipsis">{t.title}</div>
+                  <div className="sub row" style={{ gap: 6 }}>
+                    <span className="ellipsis">
+                      {n?.name ?? t.networkId}
+                      {t.timestamp
+                        ? ' · ' + new Date(t.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        : ''}
+                    </span>
+                    <StatusPill status={t.status} />
+                    {t.kind === 'bridge' && t.bridge?.status === 'PENDING' && t.status === 'confirmed' && (
+                      <span className="status-pill pending">Bridging</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              {t.amount && t.amount !== '0' && t.kind !== 'swap' && (
-                <div className={`end num ${t.direction === 'in' ? 'pos' : ''}`} style={{ fontWeight: 550 }}>
-                  {sign}
-                  {t.amount} {t.symbol}
-                </div>
-              )}
-            </button>
+                {t.amount && t.amount !== '0' && t.kind !== 'swap' && (
+                  <div className={`end num ${t.direction === 'in' ? 'pos' : ''}`} style={{ fontWeight: 550 }}>
+                    {sign}
+                    {t.amount} {t.symbol}
+                  </div>
+                )}
+              </button>
+            </Fragment>
           );
         })}
       </div>

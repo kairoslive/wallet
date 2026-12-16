@@ -1,0 +1,402 @@
+.predictions .screen-body {
+  padding-inline: var(--gutter);
+}
+.predictions .topbar .chip,
+.predictions .combo-nav {
+  height: 30px;
+  font: 520 12px var(--font);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink-2);
+}
+.prediction-body {
+  padding-top: 12px;
+  gap: 14px;
+}
+.prediction-body > * {
+  flex-shrink: 0;
+}
+.prediction-funds .buying-power {
+  display: block;
+  font-size: 26px;
+  font-weight: 530;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.prediction-funds .label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.funds-toggle {
+  flex: 1;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  padding: 0;
+  border: none;
+}
+.funds-toggle:hover .label {
+  color: var(--ink);
+}
+.funds-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.prediction-funds > .venue-rows .venue-row {
+  padding-block: 8px;
+  min-height: 34px;
+}
+.prediction-funds > .venue-rows .venue-row:last-child {
+  padding-bottom: 0;
+}
+.prediction-funds > .venue-rows .venue-action {
+  color: var(--warn-ink);
+  font: 500 12px var(--font);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.prediction-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.prediction-tools .search-field {
+  font-weight: 450;
+  height: 38px;
+  padding-inline: 10px;
+}
+.prediction-tools .chip {
+  height: 38px;
+}
+.category-picker {
+  display: flex;
+  margin: 10px 0 14px;
+  align-items: center;
+  gap: 4px;
+}
+.category-picker .chip-row {
+  flex: 1;
+  padding: 0;
+  gap: 5px;
+}
+.category-picker .chip {
+  border: 0;
+  background: var(--surface);
+  color: var(--ink-2);
+  flex: auto;
+  justify-content: center;
+  padding-inline: 6px;
+  font-size: 12px;
+}
+.category-picker .chip:hover,
+.category-picker .chip.active,
+.prediction-body .chip[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--surface-3);
+  border-color: var(--line-strong);
+}
+.category-picker .chip.active {
+  box-shadow: inset 0 0 0 1px var(--dim);
+}
+.category-picker .chip:focus-visible {
+  outline-offset: -2px;
+}
+.category-picker label {
+  display: grid;
+  place-items: center;
+  position: relative;
+  flex: 0 0 28px;
+  height: 28px;
+  color: var(--ink-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+}
+.category-picker label:focus-within,
+.category-picker label:hover {
+  border-color: var(--ink-2);
+  color: var(--ink);
+}
+.category-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.prediction-columns {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 7px;
+}
+.predictions .market-row {
+  min-height: 66px;
+  padding: 11px 0;
+  gap: 10px;
+}
+.predictions .market-row-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.predictions .market-row .sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+}
+.predictions .market-thumb {
+  width: 36px;
+  height: 36px;
+}
+.predictions .prediction-chance {
+  max-width: 25%;
+  min-width: 48px;
+}
+.prediction-chance .prob {
+  line-height: 1.15;
+  font-size: 17px;
+  font-weight: 580;
+  letter-spacing: -0.025em;
+}
+.predictions .search-bar {
+  padding-inline: var(--gutter);
+}
+.predictions .portfolio-summary {
+  padding: 10px 0 14px;
+  border: 0;
+  border-radius: 0;
+  border-block: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.predictions .portfolio-summary .portfolio-value {
+  font-weight: 530;
+}
+.prediction-body .position-card {
+  border-color: var(--line-strong);
+}
+.prediction-body .position-main .end {
+  max-width: 34%;
+  overflow-wrap: anywhere;
+}
+.prediction-body .position-main .end .small {
+  font-size: 11px;
+}
+.prediction-body .position-actions {
+  flex-wrap: wrap;
+}
+
+.predictions .market-thumb-letter {
+  color: var(--brand-hi);
+  font: 510 13px var(--mono);
+}
+
+/* Market chart and order entry */
+.price-feed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.prediction-extras .position-tools .mini-btn {
+  flex: auto;
+  justify-content: center;
+  padding-inline: 6px;
+  font: 520 11.5px var(--font);
+  text-transform: none;
+  letter-spacing: normal;
+  height: 32px;
+}
+.prediction-detail .topbar {
+  border-bottom: 1px solid var(--line);
+}
+.market-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+}
+.prediction-analysis {
+  gap: 10px;
+  min-width: 0;
+}
+.prediction-analysis .market-title {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.prediction-analysis .market-head {
+  gap: 10px;
+}
+.prediction-analysis .market-head .small {
+  margin-top: 4px;
+  font-size: 11.5px;
+}
+.prediction-analysis .price-head {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.prediction-analysis .price-big {
+  font-size: 29px;
+  font-weight: 530;
+}
+.prediction-analysis .price-big-unit {
+  font-size: 13px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.prediction-analysis .price-change {
+  font-size: 12px;
+  font-weight: 520;
+  text-align: right;
+}
+.prediction-analysis .price-chart {
+  height: 102px;
+}
+.prediction-analysis .chart-controls {
+  padding: 0;
+  gap: 12px;
+}
+.prediction-analysis .chart-controls .range-tabs {
+  background: var(--surface);
+  border-radius: var(--radius-m);
+  padding: 3px;
+}
+.prediction-analysis .range-tabs button.active {
+  background: var(--surface-3);
+}
+.prediction-analysis .range-tabs button:hover {
+  color: var(--ink);
+}
+.prediction-analysis .chart-mode {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line-strong);
+}
+.market-screen .trade {
+  padding-top: 12px;
+  gap: 10px;
+  min-width: 0;
+}
+.market-screen .wallet-switch button {
+  min-width: 62px;
+}
+.market-screen .select-pill {
+  height: 32px;
+  border-color: var(--line-strong);
+}
+.market-screen .outcome-buttons {
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.market-screen .outcome-btn {
+  height: 40px;
+  padding: 0 12px;
+  font-size: 14px;
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--ink-2);
+}
+.market-screen .outcome-btn.yes {
+  --choice: var(--pos);
+}
+.market-screen .outcome-btn.no {
+  --choice: var(--neg);
+}
+.market-screen .outcome-btn .outcome-price {
+  color: var(--choice);
+}
+.market-screen .outcome-btn:hover {
+  border-color: var(--dim);
+}
+.market-screen .outcome-btn.selected {
+  border-color: color-mix(in srgb, var(--choice) 45%, transparent);
+  background: color-mix(in srgb, var(--choice) 15%, var(--bg));
+  color: var(--choice);
+}
+.market-screen .amount-input {
+  padding: 6px 12px;
+}
+.market-screen .amount-prefix,
+.market-screen .amount-input input {
+  font-size: 22px;
+}
+.market-screen .quick-amounts button {
+  background: var(--surface);
+  border-color: var(--line-strong);
+}
+.market-screen .quick-amounts button:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.market-screen .trade-cta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.market-screen .trade-cta.yes {
+  background: var(--pos);
+}
+.market-screen .trade-cta.no {
+  background: var(--neg);
+}
+.market-screen .trade-cta:disabled {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.prediction-limit {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: end;
+  gap: 8px;
+}
+.prediction-limit .field {
+  min-width: 0;
+}
+.prediction-limit select {
+  padding: 0 6px;
+  font-size: 12px;
+}
+.prediction-extras {
+  min-width: 0;
+}
+
+@media (min-width: 800px) {
+  body.tab #root:has(.prediction-detail) {
+    width: min(960px, 96vw);
+    height: clamp(580px, 90vh, 820px);
+    margin: 5vh auto;
+  }
+  .prediction-detail .market-screen {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 330px;
+    align-content: start;
+    align-items: start;
+    padding: 20px 24px;
+    gap: 20px 24px;
+  }
+  .prediction-analysis {
+    gap: 20px;
+  }
+  .prediction-analysis .market-title {
+    font-size: 20px;
+  }
+  .prediction-analysis .price-chart {
+    height: 218px;
+  }
+  .prediction-analysis .chart-controls .range-tabs {
+    max-width: 280px;
+  }
+  .prediction-analysis .chart-controls {
+    justify-content: flex-start;
+  }
+  .market-screen .trade {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    padding: 0 0 0 20px;
+    border-top: none;
+    border-left: 1px solid var(--line-strong);
+    gap: 14px;
+  }
+  .prediction-extras {
+    grid-column: 1;
+  }
+}

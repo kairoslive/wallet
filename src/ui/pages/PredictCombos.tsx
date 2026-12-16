@@ -44,7 +44,7 @@ export function PredictCombos() {
   const execution = state.settings.apis.kairosExecutionUrl;
   const eligible = state.settings.apis.kairosEnabled && comboEnabled(execution);
   return (
-    <Screen>
+    <Screen className="predictions">
       <TopBar title="Combos" onBack={() => navigate('/predict', undefined, true)} />
       {eligible ? (
         <ComboScreen key={`${execution}|${account?.id ?? ''}`} accountId={account?.evmAddress ? account.id : undefined} />

@@ -11,7 +11,7 @@ export function PredictFees() {
   const hasUnified = fees.data?.unifiedOwedMicroUsd !== undefined;
   const isEmpty = fees.data && !fees.data.venues.length && !hasUnified;
   return (
-    <div className="screen">
+    <div className="screen predictions">
       <TopBar title="Trading fees" />
       <div className="screen-body stack" style={{ gap: 12 }} data-testid="fees-screen">
         <div className="small muted">

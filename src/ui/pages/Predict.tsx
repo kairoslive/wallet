@@ -313,7 +313,12 @@ export function Predict() {
 function PredictScreen() {
   const { state, account } = useWallet();
   const route = useRoute();
-  const tab = (route.query.get('tab') as Tab) || 'markets';
+  const requestedTab = route.query.get('tab');
+  const tab: Tab = requestedTab === 'positions' || requestedTab === 'orders' ? requestedTab : 'markets';
+  const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [tab]);
   const { status, error, reload } = usePredictionStatus(account?.evmAddress ? account.id : undefined);
   const [addFunds, setAddFunds] = useState<{ preset?: AddFundsPreset }>();
   const [withdrawing, setWithdrawing] = useState(false);
@@ -336,7 +341,7 @@ function PredictScreen() {
   }
 
   return (
-    <div className="screen">
+    <div className="screen predictions">
       <TopBar
         title="Predictions"
         right={
@@ -345,9 +350,24 @@ function PredictScreen() {
           </button>
         }
       />
-      <div className="screen-body stack" style={{ gap: 12 }}>
+      <div className="tabs wallet-tabs" role="tablist" aria-label="Predictions">
+        {(['markets', 'positions', 'orders'] as const).map((t) => (
+          <button
+            key={t}
+            role="tab"
+            aria-selected={tab === t}
+            className={tab === t ? 'active' : ''}
+            onClick={() => navigate('/predict', { ...Object.fromEntries(route.query), tab: t }, true)}
+          >
+            {t === 'markets' ? 'Markets' : t === 'positions' ? 'Positions' : 'Orders'}
+          </button>
+        ))}
+      </div>
+      <div ref={scroll} className="screen-body stack prediction-body">
         {account && !account.evmAddress ? (
-          <div className="notice">Prediction markets trade on Polygon. Switch to an account with an EVM address to trade.</div>
+          <div className="notice">
+            Switch to an account with an EVM address to {tab === 'markets' ? 'trade predictions' : 'view your ' + tab}.
+          </div>
         ) : (
           <>
             <TradingCard
@@ -368,19 +388,6 @@ function PredictScreen() {
             )}
           </>
         )}
-        <div className="segmented" role="tablist">
-          {(['markets', 'positions', 'orders'] as const).map((t) => (
-            <button
-              key={t}
-              role="tab"
-              aria-selected={tab === t}
-              className={tab === t ? 'active' : ''}
-              onClick={() => navigate('/predict', { tab: t }, true)}
-            >
-              {t === 'markets' ? 'Markets' : t === 'positions' ? 'Positions' : 'Orders'}
-            </button>
-          ))}
-        </div>
         {tab === 'markets' && <MarketList />}
         {tab === 'positions' && account?.evmAddress && (
           <>
@@ -485,10 +492,10 @@ function TradingCard({
   }
 
   return (
-    <div className="panel" data-testid="prediction-balance">
+    <div className="prediction-funds" data-testid="prediction-balance">
       <div className="row">
         <div style={{ flex: 1 }}>
-          <div className="small muted">Buying power</div>
+          <div className="label">Buying power</div>
           <div className="buying-power num" title={`${status.balance ?? '0'} pUSD`}>
             {usd(Number(status.balance ?? 0))}
           </div>
@@ -526,6 +533,9 @@ function VenuesCard({
   onWithdraw: () => void;
 }) {
   const venues = tradedVenues(status);
+  const route = useRoute();
+  const [expanded, setExpanded] = useState(false);
+  const showRows = expanded || route.query.get('tab') === 'positions';
   const [open, setOpen] = useState<Venue>();
   const [choosing, setChoosing] = useState(false);
   const total = venues.reduce((t, v) => t + Number(venueStatus(status, v)?.balance ?? 0), 0);
@@ -537,17 +547,31 @@ function VenuesCard({
     </div>
   );
   return (
-    <div className="panel" data-testid="prediction-balance">
+    <div className="prediction-funds" data-testid="prediction-balance">
       <div className="row">
-        <div style={{ flex: 1 }}>
-          <div className="small muted">Buying power</div>
-          <div className="buying-power num">{usd(total)}</div>
-        </div>
+        {route.query.get('tab') === 'positions' ? (
+          <div className="spacer">
+            <div className="label">Buying power</div>
+            <div className="buying-power num">{usd(total)}</div>
+          </div>
+        ) : (
+          <button
+            className="funds-toggle"
+            aria-expanded={showRows}
+            aria-label={`Buying power ${usd(total)}, venue balances`}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <span className="label">
+              Buying power <Icon name="chevronDown" size={14} />
+            </span>
+            <span className="buying-power num">{usd(total)}</span>
+          </button>
+        )}
         <Button small variant={total > 0 ? 'secondary' : 'primary'} icon="plus" onClick={() => setChoosing(true)}>
           Add funds
         </Button>
       </div>
-      {rows(setOpen)}
+      {showRows && rows(setOpen)}
       {choosing && (
         <Sheet title="Add funds to" onClose={() => setChoosing(false)}>
           <div className="stack" style={{ gap: 8 }}>
@@ -1222,7 +1246,56 @@ function MarketList() {
   const asked = route.query.get('venue');
   // Every venue together by default; `?venue=` still narrows to one.
   const venue: VenueFilter = VENUES.find((v) => v === asked) ?? 'all';
-  const [category, setCategory] = useState<Category>('all');
+  const category = CATEGORIES.find((c) => c === route.query.get('category')) ?? 'all';
+  const choose = (value: Category) => navigate('/predict', { ...Object.fromEntries(route.query), category: value }, true);
+  // Keep four complete shortcuts visible, including a category selected from the menu.
+  const shortcuts = CATEGORIES.slice(0, 4);
+  if (!shortcuts.includes(category)) shortcuts[3] = category;
+  return (
+    <div className="prediction-markets">
+      <div className="prediction-tools">
+        <button type="button" className="search-field" onClick={() => navigate('/predict/search')} data-testid="open-search">
+          <Icon name="search" size={16} /> Search markets
+        </button>
+        <button className="chip" onClick={() => navigate('/predict/discover')} title="Explore events across exchanges">
+          <Icon name="globe" size={15} /> Discover
+        </button>
+      </div>
+      <div className="category-picker">
+        <div className="chip-row" role="tablist" aria-label="Categories">
+          {shortcuts.map((c) => (
+            <button
+              key={c}
+              role="tab"
+              aria-selected={category === c}
+              className={`chip ${category === c ? 'active' : ''}`}
+              onClick={() => choose(c)}
+            >
+              {categoryName(c)}
+            </button>
+          ))}
+        </div>
+        <label>
+          <Icon name="chevronDown" size={15} />
+          <select aria-label="All categories" value={category} onChange={(e) => choose(e.target.value as Category)}>
+            {CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {categoryName(c)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <MarketResults key={venue + '|' + category} venue={venue} category={category} />
+    </div>
+  );
+}
+
+function categoryName(c: Category) {
+  return c === 'all' ? 'Trending' : c[0].toUpperCase() + c.slice(1);
+}
+
+function MarketResults({ venue, category }: { venue: VenueFilter; category: Category }) {
   const cacheKey = `${venue}|${category}`;
   const [events, setEvents] = useState<ListEvent[] | undefined>(() => listCache.get(cacheKey));
   const [error, setError] = useState<string>();
@@ -1232,10 +1305,6 @@ function MarketList() {
 
   useEffect(() => {
     let stale = false;
-    // Shown again at once from the last visit; refreshed behind it.
-    setEvents(listCache.get(cacheKey));
-    setError(undefined);
-    setExhausted([]);
     marketPage(venue, { category, search: '' }, [])
       .then(async (page) => {
         if (stale) return;
@@ -1255,6 +1324,7 @@ function MarketList() {
 
   const more = async () => {
     setLoadingMore(true);
+    setError(undefined);
     try {
       const page = await marketPage(venue, { category, search: '' }, events ?? []);
       cacheEvents(page.events);
@@ -1273,45 +1343,23 @@ function MarketList() {
     }
   };
 
+  const listed = events?.filter((e) => e.outcomes.length);
   return (
-    <div className="stack" style={{ gap: 10 }}>
-      <button className="catalog-launch" onClick={() => navigate('/predict/discover')}>
-        <span className="catalog-launch-icon">
-          <Icon name="globe" size={19} />
-        </span>
-        <span className="main">
-          <strong>Discover</strong>
-          <span className="small muted">Events across exchanges</span>
-        </span>
-        <Icon name="chevronRight" size={16} />
-      </button>
-      <button type="button" className="search-field" onClick={() => navigate('/predict/search')} data-testid="open-search">
-        <Icon name="search" size={16} />
-        <span>Search markets</span>
-      </button>
-      <div className="chip-row" role="tablist" aria-label="Categories">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c}
-            role="tab"
-            aria-selected={category === c}
-            className={`chip ${category === c ? 'active' : ''}`}
-            onClick={() => setCategory(c)}
-          >
-            {c === 'all' ? 'Trending' : c[0].toUpperCase() + c.slice(1)}
-          </button>
-        ))}
+    <div className="prediction-results">
+      <div className="prediction-columns label">
+        <span>Market</span>
+        <span>Chance</span>
       </div>
       <ErrorNote error={error} />
       {!events && !error && <ListSkeleton />}
-      {events && !events.length && <Empty title="No markets found">Try another category.</Empty>}
+      {listed && !listed.length && <Empty title="No markets found">Try another category.</Empty>}
       <div className="list" data-testid="market-list">
-        {events?.map((e) => (
+        {listed?.map((e) => (
           <EventRow key={e.linkId ?? e.id} event={e} />
         ))}
       </div>
       {events && events.length > 0 && !done && (
-        <Button variant="secondary" small loading={loadingMore} onClick={more}>
+        <Button variant="secondary" small block loading={loadingMore} onClick={more}>
           Load more
         </Button>
       )}
@@ -1338,7 +1386,17 @@ export function ListSkeleton({ rows = 6 }: { rows?: number }) {
 
 function EventRow({ event }: { event: ListEvent }) {
   const single = event.outcomes.length === 1;
-  const lead = [...event.outcomes].sort((a, b) => (b.price ?? 0) - (a.price ?? 0))[0];
+  const lead = event.outcomes.reduce((best, o) => ((o.price ?? -1) > (best.price ?? -1) ? o : best));
+  const outcome = single ? (event.sides?.[0] ?? 'Yes') : (lead.label ?? lead.title);
+  const ends = event.expiration ? Date.parse(event.expiration) : NaN;
+  const details = [
+    event.volume24h != null && `${compactUsd(event.volume24h)} vol 24h`,
+    !single && `${event.outcomes.length} outcomes`,
+    single && Number.isFinite(ends) && 'Ends ' + new Date(ends).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+    single && event.sides?.join(' vs '),
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <button
       className="list-item market-row"
@@ -1348,18 +1406,14 @@ function EventRow({ event }: { event: ListEvent }) {
         single ? navigate('/predict/market', { id: event.outcomes[0].marketId }) : navigate('/predict/event', { id: event.id })
       }
     >
-      {event.image ? <img className="market-thumb" src={event.image} alt="" /> : <span className="market-thumb" />}
+      <Thumb image={event.image} title={event.title} />
       <div className="main">
         <div className="title market-row-title">{event.title}</div>
-        <div className="sub ellipsis">
-          {single ? (event.sides?.join(' vs ') ?? 'Yes / No') : (lead.label ?? lead.title)}
-          {event.volume24h ? ` · ${compactUsd(event.volume24h)} vol` : ''}
+        <div className="sub ellipsis" title={details}>
+          {details || event.category || 'Yes / No'}
         </div>
       </div>
-      <div className="end">
-        <div className="prob num">{pct(lead.price)}</div>
-        {single && <div className="sub">{event.sides?.[0] ?? 'Yes'}</div>}
-      </div>
+      <Chance price={lead.price} outcome={outcome} />
     </button>
   );
 }
@@ -1385,12 +1439,32 @@ function timeAgo(iso?: string): string | undefined {
 
 const outcomeTone = (o: string) => (/^no$/i.test(o) ? 'no' : /^yes$/i.test(o) ? 'yes' : 'neutral');
 
-function Thumb({ image, title }: { image?: string; title: string }) {
-  return image ? (
-    <img className="market-thumb" src={image} alt="" />
+export function Chance({ price, outcome }: { price?: number; outcome?: string }) {
+  return (
+    <div className="end prediction-chance">
+      <div className="prob num">{pct(price)}</div>
+      {outcome && (
+        <div className="sub ellipsis" title={outcome}>
+          {outcome}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Thumb({ image, title }: { image?: string; title: string }) {
+  const [failed, setFailed] = useState<string>();
+  return image && failed !== image ? (
+    <img className="market-thumb" src={image} alt="" onError={() => setFailed(image)} />
   ) : (
     <span className="market-thumb market-thumb-letter" aria-hidden="true">
-      {title.trim()[0]?.toUpperCase() ?? '?'}
+      {title
+        .split(/\s+/)
+        .filter((word) => word && !/^(will|what|which|the|is|a|an|in|to|by|be|at|on|of)$/i.test(word))
+        .slice(0, 2)
+        .map((word) => word[0])
+        .join('')
+        .toUpperCase() || '?'}
     </span>
   );
 }
@@ -1697,10 +1771,10 @@ function Orders({ accountId }: { accountId: string }) {
     <div className="stack" style={{ gap: 10 }}>
       <div className="row">
         <div className="chip-row" style={{ flex: 1, padding: 0 }}>
-          <button className={`chip ${open ? 'active' : ''}`} onClick={() => setOpen(true)}>
+          <button aria-pressed={open} className={`chip ${open ? 'active' : ''}`} onClick={() => setOpen(true)}>
             Open
           </button>
-          <button className={`chip ${!open ? 'active' : ''}`} onClick={() => setOpen(false)}>
+          <button aria-pressed={!open} className={`chip ${!open ? 'active' : ''}`} onClick={() => setOpen(false)}>
             History
           </button>
         </div>

@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PerpInstrument, PerpOrderRow, PerpPortfolio, PerpVenue } from '../../core/perps/types';
-import { perpVenueLabel } from '../../core/perps/types';
+import { PERP_VENUES, perpVenueLabel } from '../../core/perps/types';
 import { isPerpNotSetUp } from '../../core/perps/setup';
 import { api } from '../lib/api';
+import { fmtPrice } from '../lib/perpFormat';
 import { navigate } from '../lib/router';
 import { useWallet } from '../lib/store';
 import { Button, Empty, ErrorNote, Field, Sheet, Spinner, TopBar } from '../components/ui';
+import { PerpMarkets } from '../components/PerpMarkets';
 import { Icon } from '../components/Icon';
 import { HyperliquidDepositSheet, HyperliquidWithdrawSheet } from './Predict';
 
@@ -14,10 +16,11 @@ type Tab = 'markets' | 'positions' | 'orders';
 
 const WORKING_STATUSES = new Set(['pending', 'submitted', 'open', 'partially_filled', 'unknown']);
 
-function fmtUsd(v: string | number | null | undefined): string {
+function fmtUsd(v: string | number | null | undefined, price = false): string {
   if (v === null || v === undefined || v === '') return '—';
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';
+  if (price) return '$' + fmtPrice(n);
   return n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 }
 
@@ -41,21 +44,33 @@ export function Perps() {
   const [transferAmount, setTransferAmount] = useState('');
   const [hlSheet, setHlSheet] = useState<'deposit' | 'withdraw'>();
 
-  const loadInstruments = useCallback(async () => {
+  const [revision, setRevision] = useState(0);
+  const accountRequest = useRef(0);
+  const isMarkets = tab === 'markets';
+  useEffect(() => {
+    if (!isMarkets) return;
+    let active = true;
     setLoadingInstruments(true);
     setInstrumentsError(undefined);
-    try {
-      const list = await api.perpInstruments(venueFilter === 'all' ? undefined : venueFilter);
-      setInstruments(list);
-    } catch (e) {
-      setInstrumentsError((e as Error).message);
-    } finally {
-      setLoadingInstruments(false);
-    }
-  }, [venueFilter]);
+    api
+      .perpInstruments(venueFilter === 'all' ? undefined : venueFilter)
+      .then((list) => {
+        if (active) setInstruments(list);
+      })
+      .catch((e: Error) => {
+        if (active) setInstrumentsError(e.message);
+      })
+      .finally(() => {
+        if (active) setLoadingInstruments(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isMarkets, venueFilter, revision]);
 
   const loadAccount = useCallback(async () => {
     if (!account) return;
+    const request = ++accountRequest.current;
     setLoadingAccount(true);
     setAccountError(undefined);
     setNeedsSetup(false);
@@ -64,9 +79,11 @@ export function Perps() {
         api.perpPortfolio(account.id, activeVenue),
         api.perpOrders(account.id, activeVenue, false),
       ]);
+      if (request !== accountRequest.current) return;
       setPortfolio(p);
       setOrders(o);
     } catch (e) {
+      if (request !== accountRequest.current) return;
       if (isPerpNotSetUp(e)) {
         setNeedsSetup(true);
       } else {
@@ -75,17 +92,14 @@ export function Perps() {
       setPortfolio(null);
       setOrders([]);
     } finally {
-      setLoadingAccount(false);
+      if (request === accountRequest.current) setLoadingAccount(false);
     }
   }, [account, activeVenue]);
 
   useEffect(() => {
-    void loadInstruments();
-  }, [loadInstruments]);
-
-  useEffect(() => {
-    if (tab !== 'markets') void loadAccount();
-  }, [tab, loadAccount]);
+    if (!isMarkets) void loadAccount();
+    else accountRequest.current++;
+  }, [isMarkets, loadAccount, revision]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -94,6 +108,7 @@ export function Perps() {
       (i) =>
         i.displaySymbol.toLowerCase().includes(q) ||
         i.baseAsset.toLowerCase().includes(q) ||
+        i.collateralAsset.toLowerCase().includes(q) ||
         i.venueInstrumentId.toLowerCase().includes(q),
     );
   }, [instruments, search]);
@@ -161,7 +176,7 @@ export function Perps() {
   const handleTransfer = async () => {
     if (!account || !transferSheet) return;
     const amt = transferAmount.trim();
-    if (!amt || Number(amt) <= 0) return;
+    if (!(Number(amt) > 0) || !Number.isFinite(Number(amt))) return;
     setBusyAction(transferSheet);
     try {
       if (transferSheet === 'deposit') {
@@ -181,8 +196,19 @@ export function Perps() {
     }
   };
 
+  const venues: VenueFilter[] = isMarkets ? ['all', ...PERP_VENUES] : [...PERP_VENUES];
+  const selected = isMarkets ? venueFilter : activeVenue;
+  const positions = portfolio?.positions ?? [];
+  const margin = portfolio?.account;
+  const transfer = (kind: 'deposit' | 'withdraw') => {
+    if (activeVenue === 'hyperliquid_perps') setHlSheet(kind);
+    else {
+      setTransferAmount('');
+      setTransferSheet(kind);
+    }
+  };
   return (
-    <div className="screen">
+    <div className="screen perps">
       <TopBar
         title="Perpetuals"
         onBack={() => navigate('/')}
@@ -190,342 +216,209 @@ export function Perps() {
           <button
             className="icon-btn"
             aria-label="Refresh perpetuals"
-            onClick={() => {
-              void loadInstruments();
-              if (tab !== 'markets') void loadAccount();
-            }}
+            disabled={isMarkets ? loadingInstruments : loadingAccount || !!busyAction}
+            onClick={() => setRevision((r) => r + 1)}
           >
             <Icon name="refresh" size={16} />
           </button>
         }
       />
-
-      <div style={{ padding: '0 16px 8px', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        {(['all', 'hyperliquid_perps', 'polymarket_perps'] as VenueFilter[]).map((v) => (
+      <div className="tabs wallet-tabs" role="tablist" aria-label="Perpetuals">
+        {(['markets', 'positions', 'orders'] as const).map((t) => (
           <button
-            key={v}
-            className={`chip ${venueFilter === v ? 'active' : ''}`}
-            style={
-              venueFilter === v ? { background: 'var(--surface-3)', borderColor: 'var(--dim)', color: 'var(--ink)' } : undefined
-            }
-            onClick={() => setVenueFilter(v)}
+            key={t}
+            role="tab"
+            aria-selected={tab === t}
+            className={tab === t ? 'active' : ''}
+            disabled={!!busyAction}
+            onClick={() => setTab(t)}
           >
-            {v === 'all' ? 'All venues' : perpVenueLabel(v)}
-          </button>
-        ))}
-      </div>
-
-      <div className="tabs" role="tablist">
-        {(['markets', 'positions', 'orders'] as Tab[]).map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
             {t === 'markets' ? 'Markets' : t === 'positions' ? 'Positions' : 'Orders'}
           </button>
         ))}
       </div>
-
-      <div className="screen-body stack" style={{ gap: 10, paddingTop: 10 }}>
-        {tab === 'markets' && (
-          <>
+      <div className="perp-filters">
+        {isMarkets && (
+          <div className="wallet-search">
+            <Icon name="search" size={16} />
             <input
-              className="input"
-              placeholder="Search BTC, ETH, SP500…"
+              aria-label="Search markets"
+              placeholder="Search symbol or collateral"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+            {search && (
+              <button className="icon-btn" aria-label="Clear search" onClick={() => setSearch('')}>
+                <Icon name="close" size={15} />
+              </button>
+            )}
+          </div>
+        )}
+        <div className="wallet-switch" role="group" aria-label="Venue">
+          {venues.map((v) => (
+            <button key={v} disabled={!!busyAction} aria-pressed={selected === v} onClick={() => setVenueFilter(v)}>
+              {v === 'all' ? 'All venues' : perpVenueLabel(v)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {isMarkets ? (
+        loadingInstruments ? (
+          <Loading />
+        ) : instrumentsError ? (
+          <div className="screen-body">
             <ErrorNote error={instrumentsError} />
-            {loadingInstruments ? (
-              <div className="center" style={{ padding: 32 }}>
-                <Spinner size={22} />
-              </div>
-            ) : filtered.length === 0 ? (
-              <Empty title="No perpetual markets">Try clearing the search or switching venues.</Empty>
-            ) : (
-              <div className="stack" style={{ gap: 6 }}>
-                {filtered.map((inst) => (
-                  <button
-                    key={inst.instrumentId}
-                    className="row-btn"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-m)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--line)',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                    }}
-                    onClick={() =>
-                      navigate('/perps/market', {
-                        venue: inst.executionVenue,
-                        instrument: inst.executionInstrumentId,
-                        mdInstrument: inst.venueInstrumentId,
-                        id: inst.instrumentId,
-                        symbol: inst.displaySymbol,
-                        maxLeverage: inst.maxLeverage ? String(inst.maxLeverage) : '',
-                        isolatedOnly: inst.isolatedOnly ? '1' : '0',
-                        collateral: inst.collateralAsset,
-                      })
-                    }
-                  >
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 14 }}>{inst.displaySymbol}</div>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        {perpVenueLabel(inst.executionVenue)} · {inst.collateralAsset}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      {inst.maxLeverage && (
-                        <span
-                          className="num"
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            padding: '2px 6px',
-                            borderRadius: 'var(--radius-s)',
-                            background: 'var(--accent-soft)',
-                            color: 'var(--ink-2)',
-                          }}
-                        >
-                          {inst.maxLeverage}x
-                        </span>
-                      )}
-                      <Icon name="chevronRight" size={14} />
-                    </div>
-                  </button>
-                ))}
+          </div>
+        ) : (
+          <PerpMarkets
+            instruments={filtered}
+            clear={() => {
+              setSearch('');
+              setVenueFilter('all');
+            }}
+          />
+        )
+      ) : loadingAccount ? (
+        <Loading />
+      ) : (
+        <div className="screen-body" key={tab}>
+          <ErrorNote error={accountError} />
+          <section className="perp-account">
+            {!needsSetup && !accountError && (
+              <>
+                <div className="perp-line">
+                  <span className="label">Account equity</span>
+                  {margin?.risk && (
+                    <span className={margin.risk === 'healthy' ? 'pos' : 'neg'}>{margin.risk.replaceAll('_', ' ')}</span>
+                  )}
+                </div>
+                <div className="perp-equity num">{fmtUsd(margin?.equity)}</div>
+                <div className="perp-stats">
+                  <span>
+                    Available <strong>{fmtUsd(margin?.available)}</strong>
+                  </span>
+                  <span>
+                    Withdrawable <strong>{fmtUsd(margin?.withdrawable)}</strong>
+                  </span>
+                </div>
+              </>
+            )}
+            {needsSetup && (
+              <div className="stack small">
+                Enable {perpVenueLabel(activeVenue)} to view positions and place perpetual orders.
+                <Button block loading={busyAction === 'setup'} onClick={() => void handleSetup(activeVenue)}>
+                  Enable {perpVenueLabel(activeVenue)}
+                </Button>
               </div>
             )}
-          </>
-        )}
-
-        {tab !== 'markets' && (
-          <>
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 'var(--radius-m)',
-                background: 'var(--surface)',
-                border: '1px solid var(--line)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap' }}>{perpVenueLabel(activeVenue)}</span>
-                {activeVenue === 'polymarket_perps' && !needsSetup && (
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      className="chip"
-                      style={{ padding: '4px 10px', fontSize: 12 }}
-                      onClick={() => setTransferSheet('deposit')}
-                    >
-                      Deposit
-                    </button>
-                    <button
-                      className="chip"
-                      style={{ padding: '4px 10px', fontSize: 12 }}
-                      onClick={() => setTransferSheet('withdraw')}
-                    >
-                      Withdraw
-                    </button>
-                  </div>
-                )}
-                {activeVenue === 'hyperliquid_perps' && (
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button className="chip" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setHlSheet('deposit')}>
-                      Deposit
-                    </button>
-                    <button
-                      className="chip"
-                      style={{ padding: '4px 10px', fontSize: 12 }}
-                      onClick={() => setHlSheet('withdraw')}
-                      data-testid="perps-hl-withdraw"
-                    >
-                      Withdraw
-                    </button>
-                  </div>
-                )}
+            {(!needsSetup || activeVenue === 'hyperliquid_perps') && (
+              <div className="perp-actions">
+                <Button variant="secondary" icon="receive" disabled={!!busyAction} onClick={() => transfer('deposit')}>
+                  Deposit
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon="send"
+                  disabled={!!busyAction}
+                  onClick={() => transfer('withdraw')}
+                  data-testid={activeVenue === 'hyperliquid_perps' ? 'perps-hl-withdraw' : undefined}
+                >
+                  Withdraw
+                </Button>
               </div>
-              {needsSetup ? (
-                <div className="stack" style={{ gap: 8 }}>
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    Enable {perpVenueLabel(activeVenue)} to view positions and place perpetual orders.
-                  </div>
-                  <Button block loading={busyAction === 'setup'} onClick={() => void handleSetup(activeVenue)}>
-                    Enable {perpVenueLabel(activeVenue)}
-                  </Button>
-                </div>
-              ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-                  <div>
-                    <div className="muted" style={{ fontSize: 11 }}>
-                      Equity
-                    </div>
-                    <div className="num" style={{ fontWeight: 600 }}>
-                      {fmtUsd(portfolio?.account?.equity)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="muted" style={{ fontSize: 11 }}>
-                      Available
-                    </div>
-                    <div className="num" style={{ fontWeight: 600 }}>
-                      {fmtUsd(portfolio?.account?.available)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="muted" style={{ fontSize: 11 }}>
-                      Withdrawable
-                    </div>
-                    <div className="num" style={{ fontWeight: 600 }}>
-                      {fmtUsd(portfolio?.account?.withdrawable)}
-                    </div>
-                  </div>
-                </div>
+            )}
+          </section>
+          {!accountError && !needsSetup && (
+            <>
+              <div className="label">
+                {tab === 'positions' ? 'Open positions' : 'Recent orders'} ·{' '}
+                {tab === 'positions' ? positions.length : orders.length}
+              </div>
+              {(tab === 'positions' ? !positions.length : !orders.length) && (
+                <Empty title={tab === 'positions' ? 'No open positions' : 'No perpetual orders'}>
+                  <button
+                    className="link-btn"
+                    onClick={() => {
+                      setVenueFilter(activeVenue);
+                      setTab('markets');
+                      setSearch('');
+                    }}
+                  >
+                    Browse {perpVenueLabel(activeVenue)} markets
+                  </button>
+                </Empty>
               )}
-            </div>
-
-            <ErrorNote error={accountError} />
-
-            {loadingAccount ? (
-              <div className="center" style={{ padding: 28 }}>
-                <Spinner size={22} />
-              </div>
-            ) : tab === 'positions' ? (
-              !portfolio?.positions?.length ? (
-                <Empty title="No open positions">Open a perpetual position on {perpVenueLabel(activeVenue)} from Markets.</Empty>
-              ) : (
-                <div className="stack" style={{ gap: 8 }}>
-                  {portfolio.positions.map((pos) => {
+              {tab === 'positions'
+                ? positions.map((pos) => {
                     const qty = Number(pos.quantity);
-                    const isLong = qty >= 0;
-                    const venue = (pos.venue ?? activeVenue) as PerpVenue;
                     return (
-                      <div
-                        key={`${pos.instrument}-${pos.opened_at ?? ''}`}
-                        style={{
-                          padding: 12,
-                          borderRadius: 'var(--radius-m)',
-                          background: 'var(--surface)',
-                          border: '1px solid var(--line)',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontWeight: 600 }}>{pos.instrument}</span>
-                            <span
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 600,
-                                padding: '2px 6px',
-                                borderRadius: 'var(--radius-s)',
-                                background: isLong ? 'var(--yes-soft)' : 'var(--no-soft)',
-                                color: isLong ? 'var(--yes-ink)' : 'var(--no-ink)',
-                              }}
-                            >
-                              {isLong ? 'LONG' : 'SHORT'} {pos.leverage ? `${pos.leverage}x` : ''}
-                            </span>
-                          </div>
+                      <section className="perp-record" key={pos.instrument}>
+                        <div className="perp-line">
+                          <strong>{pos.instrument}</strong>
+                          <span className={qty >= 0 ? 'pos' : 'neg'}>
+                            {qty >= 0 ? 'Long' : 'Short'} {pos.leverage && pos.leverage + 'x'} {pos.margin_mode}
+                          </span>
                           <Button
                             variant="secondary"
                             small
-                            loading={busyAction === `close:${pos.instrument}`}
-                            onClick={() => void handleClosePosition(pos.instrument, pos.quantity, venue)}
+                            disabled={!!busyAction}
+                            loading={busyAction === 'close:' + pos.instrument}
+                            onClick={() => void handleClosePosition(pos.instrument, pos.quantity, pos.venue ?? activeVenue)}
                           >
                             Close
                           </Button>
                         </div>
-                        <div
-                          className="num"
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: '1fr 1fr 1fr',
-                            gap: 6,
-                            marginTop: 8,
-                            fontSize: 12,
-                          }}
-                        >
-                          <div>
-                            <div className="muted" style={{ fontSize: 11 }}>
-                              Size
-                            </div>
-                            <div>{Math.abs(qty)}</div>
-                          </div>
-                          <div>
-                            <div className="muted" style={{ fontSize: 11 }}>
-                              Entry
-                            </div>
-                            <div>{fmtUsd(pos.entry_price)}</div>
-                          </div>
-                          <div>
-                            <div className="muted" style={{ fontSize: 11 }}>
-                              Liq. price
-                            </div>
-                            <div>{fmtUsd(pos.liquidation_price)}</div>
-                          </div>
+                        <div className="perp-stats">
+                          <span>
+                            Size <strong>{Math.abs(qty)}</strong>
+                          </span>
+                          <span>
+                            Entry <strong>{fmtUsd(pos.entry_price, true)}</strong>
+                          </span>
+                          <span>
+                            Liq. price <strong>{fmtUsd(pos.liquidation_price, true)}</strong>
+                          </span>
                         </div>
-                      </div>
+                      </section>
                     );
-                  })}
-                </div>
-              )
-            ) : !orders.length ? (
-              <Empty title="No perpetual orders">Your {perpVenueLabel(activeVenue)} orders will appear here.</Empty>
-            ) : (
-              <div className="stack" style={{ gap: 8 }}>
-                {orders.map((o) => {
-                  const working = o.status ? WORKING_STATUSES.has(o.status) : false;
-                  return (
-                    <div
-                      key={o.id}
-                      style={{
-                        padding: 12,
-                        borderRadius: 'var(--radius-m)',
-                        background: 'var(--surface)',
-                        border: '1px solid var(--line)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ fontWeight: 600 }}>{o.instrument}</span>
-                          <span
-                            style={{
-                              fontSize: 11,
-                              fontWeight: 600,
-                              color: o.side === 'buy' ? 'var(--yes-ink)' : 'var(--no-ink)',
-                            }}
+                  })
+                : orders.map((o) => (
+                    <section className="perp-record" key={o.id}>
+                      <div className="perp-line">
+                        <strong>{o.instrument}</strong>
+                        <span className={o.side === 'buy' ? 'pos' : o.side === 'sell' ? 'neg' : ''}>
+                          {o.side} {o.kind}
+                        </span>
+                        <span className="ink2">{(o.status ?? 'unknown').replaceAll('_', ' ')}</span>
+                        {WORKING_STATUSES.has(o.status ?? '') && (
+                          <Button
+                            variant="secondary"
+                            small
+                            disabled={!!busyAction}
+                            loading={busyAction === 'cancel:' + o.client_order_id}
+                            onClick={() => void handleCancel(o)}
                           >
-                            {o.side?.toUpperCase()} {o.kind?.toUpperCase()}
-                          </span>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span className="muted" style={{ fontSize: 11 }}>
-                            {o.status ?? 'unknown'}
-                          </span>
-                          {working && (
-                            <Button
-                              variant="secondary"
-                              small
-                              loading={busyAction === `cancel:${o.client_order_id}`}
-                              onClick={() => void handleCancel(o)}
-                            >
-                              Cancel
-                            </Button>
-                          )}
-                        </div>
+                            Cancel
+                          </Button>
+                        )}
                       </div>
-                      <div className="muted num" style={{ fontSize: 12, marginTop: 4 }}>
-                        Qty {o.quantity} · Filled {o.filled_quantity}
-                        {o.price ? ` · @ ${fmtUsd(o.price)}` : ''}
+                      <div className="perp-stats">
+                        <span>
+                          Quantity <strong>{o.quantity}</strong>
+                        </span>
+                        <span>
+                          Filled <strong>{o.filled_quantity}</strong>
+                        </span>
+                        <span>
+                          Price <strong>{fmtUsd(o.price, true)}</strong>
+                        </span>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-      </div>
+                    </section>
+                  ))}
+            </>
+          )}
+        </div>
+      )}
 
       {transferSheet && (
         <Sheet
@@ -560,7 +453,7 @@ export function Perps() {
             <Button
               block
               loading={busyAction === transferSheet}
-              disabled={!transferAmount || Number(transferAmount) <= 0}
+              disabled={!(Number(transferAmount) > 0) || !Number.isFinite(Number(transferAmount))}
               onClick={() => void handleTransfer()}
             >
               {transferSheet === 'deposit' ? 'Deposit pUSD' : 'Withdraw pUSD'}
@@ -579,6 +472,14 @@ export function Perps() {
       {account && hlSheet === 'deposit' && (
         <HyperliquidDepositSheet accountId={account.id} onClose={() => setHlSheet(undefined)} onDone={() => void loadAccount()} />
       )}
+    </div>
+  );
+}
+
+function Loading() {
+  return (
+    <div className="center perp-loading" role="status" aria-label="Loading">
+      <Spinner size={22} />
     </div>
   );
 }

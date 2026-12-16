@@ -6,7 +6,7 @@ import { fetchQuery, getQueryData } from '../lib/query';
 import { prefetchMarket } from '../lib/predictQueries';
 import { ErrorNote, Screen } from '../components/ui';
 import { Icon } from '../components/Icon';
-import { compactUsd, ListSkeleton, pct } from './Predict';
+import { Chance, compactUsd, ListSkeleton, Thumb } from './Predict';
 
 const RECENT_KEY = 'predict.recentSearches';
 const SUGGESTIONS = ['Bitcoin', 'Fed rates', 'NFL', 'Election', 'Ethereum', 'Premier League'];
@@ -61,7 +61,7 @@ export function PredictSearch() {
     }
     // A query typed before shows its results at once.
     const cached = getQueryData<SearchResult[]>(searchKey(q));
-    if (cached) setResults(cached);
+    setResults(cached);
     const t = setTimeout(
       () =>
         fetchQuery(searchKey(q), () => api.predictionSearch(q, 30), 60_000)
@@ -78,6 +78,11 @@ export function PredictSearch() {
   };
 
   const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (query) setQuery('');
+      else back('/predict');
+      return;
+    }
     if (!results?.length) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -96,7 +101,7 @@ export function PredictSearch() {
   }, [active]);
 
   return (
-    <Screen>
+    <Screen className="predictions">
       <div className="search-bar">
         <div className="search-input">
           <Icon name="search" size={16} />
@@ -196,7 +201,7 @@ export function PredictSearch() {
                   onPointerEnter={() => setActive(i)}
                   onClick={() => open(r)}
                 >
-                  {r.image ? <img className="market-thumb" src={r.image} alt="" /> : <span className="market-thumb" />}
+                  <Thumb image={r.image} title={r.title} />
                   <div className="main">
                     <div className="title market-row-title">{r.title}</div>
                     <div className="sub ellipsis">
@@ -205,9 +210,7 @@ export function PredictSearch() {
                         .join(' · ')}
                     </div>
                   </div>
-                  <div className="end">
-                    <div className="prob num">{pct(r.price)}</div>
-                  </div>
+                  <Chance price={r.price} outcome={r.outcomes?.[0] ?? 'Yes'} />
                 </button>
               ))}
             </div>

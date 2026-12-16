@@ -4,8 +4,8 @@ import { Icon, type IconName } from './Icon';
 import { back } from '../lib/router';
 import { useMaybeWallet } from '../lib/store';
 
-export function Screen({ children }: { children: ReactNode }) {
-  return <div className="screen">{children}</div>;
+export function Screen({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={className ? `screen ${className}` : 'screen'}>{children}</div>;
 }
 
 export function TopBar({
