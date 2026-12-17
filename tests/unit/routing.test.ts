@@ -295,6 +295,21 @@ describe('market links', () => {
     ],
   };
 
+  it('counts distinct listings including read-only providers, independently of order legs', () => {
+    expect(toLink({ ...row, venues: [...row.venues, row.venues[1]] }).listedCount).toBe(4);
+  });
+
+  it('rejects a malformed lookup instead of treating it as a single-venue contract', async () => {
+    await expect(
+      lookupLinks(
+        { dataUrl: 'https://d', executionUrl: '', marketDataUrl: '', partnerId: '' },
+        ['1'],
+        async () => Response.json({}),
+        true,
+      ),
+    ).rejects.toThrow('Invalid venue lookup');
+  });
+
   it('keys each venue the way the wallet does and keeps only tradeable venues', () => {
     const link = toLink(row);
     expect(link.markets.map((m) => [m.venue, m.key, m.bookKey])).toEqual([
@@ -363,6 +378,8 @@ describe('search grouping', () => {
     });
     expect(out).toHaveLength(2);
     expect(out[0]).toMatchObject({ marketId: '1', title: 'Chargers vs. Ravens', volume24h: 60 });
+    expect(out.map((r) => r.listedCount)).toEqual([2, 1]);
+    expect(groupSearchHits([hit('1', 'polymarket', 5)], null)[0].listedCount).toBeNull();
     expect(out[0].venues.sort()).toEqual(['polymarket', 'predictfun']);
   });
 });

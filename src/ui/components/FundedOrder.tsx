@@ -1,3 +1,4 @@
+import { MarketVenues } from './ContractVenues';
 import { useRef, useState } from 'react';
 import type { TradePlan } from '@kairos.trade/sdk';
 import { formatUnits, parseUnits } from '../../core/format';
@@ -131,6 +132,7 @@ function FundedOrderSheet({
     >
       <div className="stack" style={{ gap: 12 }}>
         <strong>{market.title}</strong>
+        <MarketVenues countOnly />
         {!plan ? (
           <>
             <div className="small muted">

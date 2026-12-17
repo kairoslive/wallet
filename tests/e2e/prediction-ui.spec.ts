@@ -55,13 +55,15 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
         case 'predictionMarkets':
           return args[0].venue !== 'polymarket' ? [] : args[0].category === 'crypto' ? [events[0], events[3]] : events;
         case 'predictionLinks':
+          return { '0': { id: 'btc', listedCount: 3, markets: [] }, keep: { id: 'fed', listedCount: 2, markets: [] } };
         case 'predictionHoldings':
           return {};
         case 'predictionLink':
+          return { id: 'btc', listedCount: 3, markets: [] };
         case 'predictionResolution':
           return null;
         case 'predictionSearch':
-          return [{ title: btc, price: 0.63, marketId: '0', volume24h: 2100000 }];
+          return [{ title: btc, listedCount: 3, price: 0.63, marketId: '0', volume24h: 2100000 }];
         case 'predictionMarket':
           return {
             marketId: '0',
@@ -153,14 +155,18 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   await expect(list.getByRole('button')).toHaveCount(6);
   await expect(list.getByRole('button', { name: /Fed/ })).toContainText('No change');
   await expect(page.getByTestId('prediction-balance')).toContainText('$125.00');
+  await expect(list.getByRole('button', { name: /Bitcoin/ })).toContainText('3 venues');
+  await expect(list.getByRole('button', { name: /Fed/ })).toContainText('Leader · 2 venues');
   await checkLayout('predictions');
   await page.getByRole('button', { name: /venue balances/ }).click();
   await expect(page.getByTestId('venue-balance-hyperliquid')).toContainText('Add funds');
   await page.getByRole('tab', { name: 'Positions' }).click();
   await expect(page.getByTestId('positions-summary')).toContainText('+$1.30');
+  await expect(page.locator('.position-card')).toContainText('3 venues');
   await checkLayout('prediction-positions');
   await page.getByRole('tab', { name: 'Orders' }).click();
   await expect(page.getByTestId('order-list')).toContainText('2 of 10 filled');
+  await expect(page.getByTestId('order-list')).toContainText('3 venues');
   await checkLayout('prediction-orders');
   await page.getByRole('tab', { name: 'Markets' }).click();
   await page.getByLabel('All categories').selectOption('crypto');
@@ -169,10 +175,12 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   const search = page.getByRole('combobox', { name: 'Search markets' });
   await search.fill('Bitcoin');
   await expect(page.getByRole('option')).toContainText('63%');
+  await expect(page.getByRole('option')).toContainText('3 venues');
   await search.press('Enter');
   const chart = page.getByTestId('price-chart');
   await expect(chart).toBeVisible();
   await expect(page.getByRole('img', { name: 'Price history' })).toBeVisible();
+  await expect(page.locator('.market-head')).toContainText('3 venues');
   await checkLayout('prediction-market');
   await page.getByRole('button', { name: /^No 37¢/ }).click();
   await expect(page.locator('.price-big')).toContainText('37%');

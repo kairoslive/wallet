@@ -23,6 +23,7 @@ vi.mock('../../src/ui/lib/router', () => ({
   useRoute: () => ({ path: '/predict/combos', query: new URLSearchParams() }),
 }));
 vi.mock('../../src/ui/lib/predictQueries', () => ({
+  useContractLinks: () => () => ({ count: 2, matched: true }),
   useTradingStatus: () => ({ data: { balance: '20', ready: true }, reload: vi.fn() }),
   invalidateAfterTrade: vi.fn(),
 }));

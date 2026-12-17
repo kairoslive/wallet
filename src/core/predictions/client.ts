@@ -323,6 +323,7 @@ export async function getRules(cfg: KairosConfig, key: string, fetchFn?: Fetch):
 // ------------------------------------------------------------------ search (public)
 
 interface SearchRow {
+  condition_id?: string;
   market_id: string;
   provider: string;
   event_name?: string | null;
@@ -362,6 +363,7 @@ export async function searchMarkets(
     const event = r.event_name?.trim();
     out.push({
       marketId: marketKey(venue, r.market_id),
+      conditionId: r.condition_id,
       venue,
       title: r.name,
       eventTitle: event && event !== r.name ? event : undefined,

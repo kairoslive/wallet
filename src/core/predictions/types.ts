@@ -375,6 +375,7 @@ export interface MarketRules {
 
 /** A search result, one tradeable market. */
 export interface SearchHit {
+  conditionId?: string;
   /** Market key (see venues.ts). */
   marketId: string;
   venue: Venue;

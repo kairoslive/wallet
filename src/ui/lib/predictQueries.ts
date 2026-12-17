@@ -1,5 +1,5 @@
 import type { FeeSummary } from '../../core/predictions/fees';
-import type { MarketLink } from '../../core/predictions/links';
+import { contractKeys, contractLink, type ContractRef, type MarketLink } from '../../core/predictions/links';
 import type { OrderView, PositionsView } from '../../core/predictions/portfolio';
 import type { Candle, MarketDetail, MarketRules, PricePoint, TradingStatus } from '../../core/predictions/types';
 import { api } from './api';
@@ -41,8 +41,11 @@ export function useMarket(id: string | undefined) {
 }
 
 /** The same question on other venues; `null` once known not to be linked. */
-export function useLink(id: string | undefined) {
-  return useQuery<MarketLink | null>(id && keys.link(id), fetchers.link(id ?? ''), { ttl: 60_000 });
+export function useLink(id: string | undefined, expectedMatch = false) {
+  return useQuery<MarketLink | null>(id && keys.link(id), fetchers.link(id ?? ''), {
+    ttl: 60_000,
+    refreshMs: expectedMatch ? 60_000 : undefined,
+  });
 }
 
 type OutcomeQueryOptions = QueryOptions & { outcomeIndex?: number };
@@ -114,4 +117,16 @@ export function invalidateAfterTrade(accountId: string) {
   invalidate(keys.positions(accountId));
   invalidate(`p/orders/${accountId}/`);
   invalidate(keys.fees(accountId));
+}
+
+/** Batch visible contracts together, including known Polymarket condition aliases. */
+export function useContractLinks(rows?: ContractRef[]) {
+  const ids = [...new Set(rows?.flatMap(contractKeys))].sort();
+  const { data, error } = useQuery(ids.length ? 'p/links/' + JSON.stringify(ids) : undefined, () => api.predictionLinks(ids), {
+    ttl: 60_000,
+  });
+  return (row: ContractRef) => {
+    const link = contractLink(row, data);
+    return { count: !row.marketId || error ? null : data ? (link?.listedCount ?? 1) : undefined, matched: !!link };
+  };
 }

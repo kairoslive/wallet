@@ -1,3 +1,4 @@
+import { MarketCoverage, MarketVenues } from '../components/ContractVenues';
 import { linkedListing, linkSide } from '../../core/predictions/links';
 import { STAGING_BUILD } from '../../shared/build';
 import { AutoBridge } from '../components/AutoBridge';
@@ -87,7 +88,10 @@ function MarketScreen() {
   const catalogToken = route.query.get('token');
   const { account } = useWallet();
   const { data: market, error } = useMarket(id);
-  const { data: link, loading: checkingLinks, error: linkError } = useLink(id);
+  const hintedCount = Number(route.query.get('venues'));
+  const expectedMatch = STAGING_BUILD && Number.isSafeInteger(hintedCount) && hintedCount > 1;
+  const { data: link, loading: checkingLinks, error: linkError } = useLink(id, expectedMatch);
+  const missingMatch = expectedMatch && !link;
   const venues = useMarketVenues(market, link);
   const [showBook, setShowBook] = useState(false);
   /** A price level clicked in the order book; `n` makes repeat clicks on the same level apply again. */
@@ -153,90 +157,101 @@ function MarketScreen() {
   const livePrice = midpoint(chartSide?.bestBid?.price, chartSide?.bestAsk?.price) ?? market.tokens[outcomeIndex]?.price;
 
   return (
-    <Screen className="predictions prediction-detail">
-      <TopBar
-        title="Predictions"
-        right={
-          <div className="row">
-            <span className="price-feed small muted" role="status">
-              <span className={`live-dot ${venues.feed}`} aria-hidden="true" />
-              {venues.feed === 'live'
-                ? 'Live'
-                : venues.feed === 'waiting'
-                  ? 'Delayed'
-                  : venues.feed === 'offline'
-                    ? 'Offline'
-                    : 'Connecting'}
-            </span>
-            <button
-              className="chip"
-              aria-label="Order book"
-              title="Order book"
-              onClick={() => setShowBook(true)}
-              data-testid="open-orderbook"
-            >
-              <Icon name="book" size={15} /> Order book
-            </button>
-          </div>
-        }
-      />
-      <div className="screen-body market-screen">
-        <div className="stack prediction-analysis">
-          <MarketHeader market={market} />
-          <ResolvedBanner market={market} />
-          <ChartSection market={market} livePrice={livePrice} outcomeIndex={outcomeIndex} />
-          {holdings && (
-            <YourPosition
-              market={market}
-              sides={venues.sides}
-              holdings={holdings}
-              onSell={(outcome) => setSellRequest({ outcome, n: (sellRequest?.n ?? 0) + 1 })}
-            />
-          )}
-        </div>
-        <TradePanel
-          matched={matched}
-          listings={link?.markets.map((m) => m.venue) ?? []}
-          checkingLinks={checkingLinks || !!linkError}
-          linkStatus={
-            checkingLinks
-              ? 'Checking linked venues…'
-              : linkError
-                ? 'Could not load linked venues. Reopen the market to retry.'
-                : link?.markets.length
-                  ? 'Could not verify this outcome against the matched market.'
-                  : 'This market has no linked venues.'
+    <MarketCoverage.Provider
+      value={{
+        count: missingMatch ? hintedCount : linkError ? null : checkingLinks ? undefined : (link?.listedCount ?? 1),
+        matched: matched && market.status === 'open',
+      }}
+    >
+      <Screen className="predictions prediction-detail">
+        <TopBar
+          title="Predictions"
+          right={
+            <div className="row">
+              <span className="price-feed small muted" role="status">
+                <span className={`live-dot ${venues.feed}`} aria-hidden="true" />
+                {venues.feed === 'live'
+                  ? 'Live'
+                  : venues.feed === 'waiting'
+                    ? 'Delayed'
+                    : venues.feed === 'offline'
+                      ? 'Offline'
+                      : 'Connecting'}
+              </span>
+              <button
+                className="chip"
+                aria-label="Order book"
+                title="Order book"
+                onClick={() => setShowBook(true)}
+                data-testid="open-orderbook"
+              >
+                <Icon name="book" size={15} /> Order book
+              </button>
+            </div>
           }
-          market={market}
-          outcome={outcome}
-          setOutcome={setOutcome}
-          sides={venues.sides}
-          feed={venues.feed}
-          holdings={holdings}
-          pick={pick}
-          sellRequest={sellRequest}
         />
-        <div className="stack prediction-extras">
-          {accountId && (
-            <PositionTools accountId={accountId} market={market} initialToken={market.tokens[outcomeIndex]?.tokenId} />
-          )}
-          <About market={market} />
+        <div className="screen-body market-screen">
+          <div className="stack prediction-analysis">
+            <MarketHeader market={market} />
+            <ResolvedBanner market={market} />
+            <ChartSection market={market} livePrice={livePrice} outcomeIndex={outcomeIndex} />
+            {holdings && (
+              <YourPosition
+                market={market}
+                sides={venues.sides}
+                holdings={holdings}
+                onSell={(outcome) => setSellRequest({ outcome, n: (sellRequest?.n ?? 0) + 1 })}
+              />
+            )}
+          </div>
+          <TradePanel
+            matched={matched}
+            listings={[...new Set(link?.markets.map((m) => m.venue))]}
+            checkingLinks={checkingLinks || !!linkError || missingMatch}
+            linkStatus={
+              checkingLinks
+                ? 'Checking linked venues…'
+                : linkError
+                  ? expectedMatch
+                    ? 'Could not load linked venues. Retrying automatically.'
+                    : 'Could not load linked venues. Reopen the market to retry.'
+                  : missingMatch
+                    ? 'Waiting for Kairos to verify this match. Retrying automatically.'
+                    : link?.markets.length
+                      ? 'Could not verify this outcome against the matched market.'
+                      : 'This market has no linked venues.'
+            }
+            market={market}
+            outcome={outcome}
+            setOutcome={setOutcome}
+            sides={venues.sides}
+            feed={venues.feed}
+            holdings={holdings}
+            pick={pick}
+            sellRequest={sellRequest}
+          />
+          <div className="stack prediction-extras">
+            {accountId && (
+              <PositionTools accountId={accountId} market={market} initialToken={market.tokens[outcomeIndex]?.tokenId} />
+            )}
+            <About market={market} />
+          </div>
         </div>
-      </div>
-      {showBook && (
-        <OrderbookSheet
-          market={market}
-          initialOutcome={outcome}
-          book={venues.primaryBook}
-          feed={venues.sides[0]?.venues[0]?.feed ?? 'connecting'}
-          onClose={() => setShowBook(false)}
-          onPick={(p) => {
-            setPick({ ...p, n: (pick?.n ?? 0) + 1 });
-            setShowBook(false);
-          }}
-        />
-      )}
-    </Screen>
+        {showBook && (
+          <OrderbookSheet
+            market={market}
+            initialOutcome={outcome}
+            book={venues.primaryBook}
+            feed={venues.sides[0]?.venues[0]?.feed ?? 'connecting'}
+            onClose={() => setShowBook(false)}
+            onPick={(p) => {
+              setPick({ ...p, n: (pick?.n ?? 0) + 1 });
+              setShowBook(false);
+            }}
+          />
+        )}
+      </Screen>
+    </MarketCoverage.Provider>
   );
 }
 
@@ -251,6 +266,7 @@ function MarketHeader({ market }: { market: MarketDetail }) {
         <h1 className="market-title" data-testid="market-title">
           {market.title}
         </h1>
+        <MarketVenues />
         <div className="small muted">
           {[
             market.category,
@@ -916,6 +932,12 @@ function TradePanel({
         </div>
       )}
 
+      {STAGING_BUILD && kind === 'market' && (linked || checkingLinks || listings.length > 0) && (
+        <div>
+          <MarketVenues />
+          {!linked && !useFunded && <div className="small muted">{linkStatus}</div>}
+        </div>
+      )}
       {smartBuy && (
         <div className="wallet-switch row" aria-label="Market buy routing">
           <button type="button" aria-pressed={!!useFunded} onClick={() => setLocalOnly(undefined)}>
@@ -1506,7 +1528,11 @@ function RouteSheet({
         <div className="panel">
           <div className="kv">
             <span>Market</span>
-            <span>{market.title}</span>
+            <span>
+              {market.title}
+              <br />
+              <MarketVenues />
+            </span>
           </div>
           {reviewLegs.map((l) => (
             <div className="kv" key={l.key}>
@@ -1869,7 +1895,11 @@ function RoutedSellSheet({
         <div className="panel">
           <div className="kv">
             <span>Market</span>
-            <span>{market.title}</span>
+            <span>
+              {market.title}
+              <br />
+              <MarketVenues />
+            </span>
           </div>
           {reviewLegs.map((l) => (
             <div className="kv" key={l.key}>
@@ -2190,7 +2220,11 @@ function OrderSheet({
         <div className="panel">
           <div className="kv">
             <span>Market</span>
-            <span>{market.title}</span>
+            <span>
+              {market.title}
+              <br />
+              <MarketVenues countOnly />
+            </span>
           </div>
           {frozen.map((o) => (
             <div className="kv" key={o.key}>

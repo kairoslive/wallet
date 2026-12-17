@@ -1,3 +1,4 @@
+import { MarketVenues } from './ContractVenues';
 import { useState } from 'react';
 import type { BookState, BookLevel } from '../../core/predictions/orderbook';
 import type { MarketDetail } from '../../core/predictions/types';
@@ -63,6 +64,7 @@ export function OrderbookSheet({
       onClose={onClose}
     >
       <div className="stack" style={{ gap: 10 }} data-testid="orderbook">
+        <MarketVenues countOnly />
         <div className="wallet-switch" role="group" aria-label="Book outcome">
           {names.map((n) => (
             <button key={n} aria-pressed={outcome === n} onClick={() => setOutcome(n)}>

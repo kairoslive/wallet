@@ -75,6 +75,15 @@ function legId(raw: string): bigint {
   return id;
 }
 
+/** The low byte selects the outcome of a Polymarket V2 condition. */
+export function legConditionId(raw: string): string | undefined {
+  try {
+    return '0x' + (legId(raw) & ~255n).toString(16).padStart(64, '0');
+  } catch {
+    return undefined;
+  }
+}
+
 /** Mirror the deployed Polymarket CombinatorialModule.getConditionId and PositionIdLib.
  * https://polygonscan.com/address/0x30000034706C7d8e12009DAB006Be20000c031A8#code
  */

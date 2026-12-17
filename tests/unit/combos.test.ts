@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getAddress } from 'viem';
 import {
   comboPositionId,
+  legConditionId,
   comboRedeemMarket,
   getComboMarkets,
   verifyComboResult,
@@ -171,4 +172,10 @@ describe('combo signing terms', () => {
     expect(verifyComboResult(quote, buy, BigInt(positionId))).toEqual(quote);
     expect(() => verifyComboResult({ ...quote, totalCost: '10.04' }, buy, BigInt(positionId))).toThrow('invalid combo cost');
   });
+});
+
+it('looks up both held sides under the same Polymarket condition', () => {
+  expect(legConditionId(noA)).toEqual('0x' + BigInt(yesA).toString(16).padStart(64, '0'));
+  expect(legConditionId(yesA)).toEqual(legConditionId(noA));
+  expect(legConditionId('invalid')).toBeUndefined();
 });

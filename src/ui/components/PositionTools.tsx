@@ -1,3 +1,4 @@
+import { MarketVenues } from './ContractVenues';
 import { useState } from 'react';
 import type { OnchainIntentView } from '@kairos.trade/sdk';
 import { formatUnits, parseUnits } from '../../core/format';
@@ -122,6 +123,7 @@ export function PositionIntentSheet({
     >
       <div className="stack" style={{ gap: 12 }}>
         <strong>{title}</strong>
+        <MarketVenues countOnly />
         <div className="small muted">
           {draft.operation === 'redeem'
             ? 'Exchange winning shares for the market payout in your trading wallet.'

@@ -3,7 +3,8 @@ import { shortAddress } from '../../core/format';
 import type { PredictionActivity } from '../../core/predictions/plans';
 import { api } from '../lib/api';
 import { useQuery } from '../lib/query';
-import { invalidateAfterTrade } from '../lib/predictQueries';
+import { ContractVenues } from './ContractVenues';
+import { useContractLinks, invalidateAfterTrade } from '../lib/predictQueries';
 import { ErrorNote, Sheet, Spinner } from './ui';
 
 const LABEL = { split: 'Split pUSD', merge: 'Merge shares', redeem: 'Redeem shares' };
@@ -37,6 +38,7 @@ export function TradeActivity({ accountId }: { accountId: string }) {
 
 function ActivitySheet({ accountId, onClose }: { accountId: string; onClose: () => void }) {
   const { data, loading, error } = useQuery(`p/activity/${accountId}`, () => api.predictionActivity(accountId), { ttl: 0 });
+  const coverage = useContractLinks(data?.map((item) => ({ marketId: item.market })));
   return (
     <Sheet title="Trade activity" onClose={onClose}>
       <div className="stack" style={{ gap: 8 }}>
@@ -46,14 +48,14 @@ function ActivitySheet({ accountId, onClose }: { accountId: string; onClose: () 
           <div className="small muted">Funded orders and position operations appear here after submission.</div>
         )}
         {data?.map((item) => (
-          <ActivityRow key={item.id} item={item} accountId={accountId} />
+          <ActivityRow count={coverage({ marketId: item.market }).count} key={item.id} item={item} accountId={accountId} />
         ))}
       </div>
     </Sheet>
   );
 }
 
-function ActivityRow({ item, accountId }: { item: PredictionActivity; accountId: string }) {
+function ActivityRow({ item, accountId, count }: { count?: number | null; item: PredictionActivity; accountId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [status, setStatus] = useState<string>();
@@ -86,6 +88,7 @@ function ActivityRow({ item, accountId }: { item: PredictionActivity; accountId:
       <div className="small muted" title={marketRef}>
         {marketRef.startsWith('0x') ? shortAddress(marketRef) : `Market ${marketRef}`}
       </div>
+      <ContractVenues count={count} />
       <div className="row funded-summary">
         <span className="small muted" aria-live="polite">
           {status ? (STATE[status] ?? 'In progress') : 'Check the latest status'}

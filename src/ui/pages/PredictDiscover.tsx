@@ -1,3 +1,4 @@
+import { ContractVenues, venueHint } from '../components/ContractVenues';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   CatalogEvent,
@@ -135,7 +136,7 @@ function CatalogStatusPill({ status }: { status: CatalogStatus }) {
 
 /** How widely an event is listed, without naming the venues. */
 function VenueBadges({ venues }: { venues: CatalogVenue[] }) {
-  return <div className="small muted catalog-venues">Listed on {venueCount(venues.length)}</div>;
+  return <div className="small muted catalog-venues">Listed on {venueCount(new Set(venues).size)}</div>;
 }
 
 function CatalogEventRow({ event, url, onOpen }: { event: CatalogEvent; url: string; onOpen: () => void }) {
@@ -148,7 +149,7 @@ function CatalogEventRow({ event, url, onOpen }: { event: CatalogEvent; url: str
         <span className="catalog-event-meta">
           {event.start_time && <time dateTime={event.start_time}>{timestamp(event.start_time, true)}</time>}
           <span>{marketCount(event.market_count)}</span>
-          <span>{event.venues.length} venues</span>
+          <span>{venueCount(new Set(event.venues).size)}</span>
         </span>
       </span>
       {event.status === 'live' || event.status === 'resolving' ? (
@@ -533,6 +534,18 @@ export function PredictDiscoverEvent() {
   );
 }
 
+const listedVenues = (market: MatchedMarket) => new Set(market.venues.map((v) => v.exchange_id)).size;
+function CatalogCoverage({ market }: { market: MatchedMarket }) {
+  const count = listedVenues(market);
+  const trading = new Set(market.venues.filter((v) => v.open && v.executable).map((v) => v.exchange_id)).size;
+  return (
+    <ContractVenues
+      count={count}
+      trading={trading}
+      matched={!!(catalogTradeTarget(market, 'yes') || catalogTradeTarget(market, 'no'))}
+    />
+  );
+}
 function CatalogMarketRow({ market, event, url }: { market: MatchedMarket; event: CatalogEvent; url: string }) {
   return (
     <button
@@ -542,6 +555,7 @@ function CatalogMarketRow({ market, event, url }: { market: MatchedMarket; event
     >
       <span className="main">
         <span className="title">{market.title}</span>
+        <CatalogCoverage market={market} />
         <span className="sub">
           {market.outcomes.yes} · {market.outcomes.no}
         </span>
@@ -607,7 +621,7 @@ export function PredictDiscoverMarket() {
               </div>
             </div>
             <div className="small muted" data-testid="catalog-listings">
-              {venueCount(market.venues.length)} · {market.venues.filter((v) => v.open && v.executable).length} trading
+              <CatalogCoverage market={market} />
             </div>
             {STAGING_BUILD && (
               <div className="small muted">
@@ -643,7 +657,7 @@ function CatalogTradeButton({
       className={`outcome-btn ${market.outcomes[side].toLowerCase() === side ? side : 'catalog-named-outcome'}`}
       disabled={!target || !enabled}
       onPointerDown={() => target && prefetchMarket(target.id)}
-      onClick={() => target && navigate('/predict/market', target)}
+      onClick={() => target && navigate('/predict/market', { ...target, ...venueHint(listedVenues(market)) })}
     >
       <span>{market.outcomes[side]}</span>
       {ask !== undefined && <span className="outcome-price num">{cents(ask)}</span>}

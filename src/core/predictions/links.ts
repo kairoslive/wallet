@@ -28,6 +28,8 @@ export interface MarketLink {
   image?: string;
   /** What each side of the link means, e.g. `{ yes: 'Chargers', no: 'Ravens' }`. */
   sideLabels: { yes: string; no: string };
+  /** Distinct providers, including read-only listings. */
+  listedCount?: number;
   /** Venues the wallet can trade this question on. */
   markets: LinkedMarket[];
 }
@@ -55,6 +57,21 @@ export function linkRef(key: string): string {
   return `${venue}:${id}`;
 }
 
+export interface ContractRef {
+  marketId?: string;
+  conditionId?: string;
+}
+
+export function contractKeys({ marketId, conditionId }: ContractRef): string[] {
+  if (!marketId) return [];
+  return conditionId && parseMarketKey(marketId).venue === 'polymarket' ? [marketId, conditionId] : [marketId];
+}
+export function contractLink(ref: ContractRef, links?: Record<string, MarketLink> | null) {
+  return contractKeys(ref)
+    .map((key) => links?.[key])
+    .find(Boolean);
+}
+
 export function toLink(row: LinkRow): MarketLink {
   const markets: LinkedMarket[] = [];
   for (const v of row.venues ?? []) {
@@ -73,6 +90,7 @@ export function toLink(row: LinkRow): MarketLink {
   }
   return {
     id: row.id,
+    listedCount: new Set(row.venues?.map((v) => v.provider).filter(Boolean)).size,
     title: row.title ?? '',
     image: row.image ?? undefined,
     sideLabels: { yes: row.sideLabels?.yes || 'Yes', no: row.sideLabels?.no || 'No' },
@@ -101,6 +119,8 @@ export async function lookupLinks(
       {},
       fetchFn,
     );
+    if (!res.links || typeof res.links !== 'object' || Array.isArray(res.links))
+      throw new Error('Invalid venue lookup response.');
     batch.forEach((key, j) => {
       const row = res.links?.[refs[j]];
       if (!row) return;

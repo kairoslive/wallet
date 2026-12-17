@@ -1,3 +1,4 @@
+import { ContractVenues, venueHint } from '../components/ContractVenues';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { SearchResult } from '../../core/predictions/search';
 import { api } from '../lib/api';
@@ -74,7 +75,7 @@ export function PredictSearch() {
 
   const open = (r: SearchResult) => {
     remember(q || r.title);
-    navigate('/predict/market', { id: r.marketId });
+    navigate('/predict/market', { id: r.marketId, ...venueHint(r.listedCount) });
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -204,6 +205,7 @@ export function PredictSearch() {
                   <Thumb image={r.image} title={r.title} />
                   <div className="main">
                     <div className="title market-row-title">{r.title}</div>
+                    <ContractVenues count={r.listedCount} matched={!!r.linkId} />
                     <div className="sub ellipsis">
                       {[r.label ?? r.eventTitle, r.volume24h ? `${compactUsd(r.volume24h)} vol` : undefined, endsIn(r.endsAt)]
                         .filter(Boolean)

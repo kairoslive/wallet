@@ -1,3 +1,4 @@
+import { ContractVenues, venueHint, type Coverage } from '../components/ContractVenues';
 import { STAGING_BUILD } from '../../shared/build';
 import { TradeActivity } from '../components/TradeActivity';
 import { PredictionFees } from '../components/PredictionFees';
@@ -16,11 +17,19 @@ import { api } from '../lib/api';
 import { navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
 import { cacheEvents } from '../lib/predictCache';
-import { invalidateAfterTrade, keys, prefetchMarket, useOrders, usePositions, useTradingStatus } from '../lib/predictQueries';
+import {
+  invalidateAfterTrade,
+  keys,
+  prefetchMarket,
+  useContractLinks,
+  useOrders,
+  usePositions,
+  useTradingStatus,
+} from '../lib/predictQueries';
 import { setQueryData, useQuery } from '../lib/query';
 import { comboEnabled, type ComboPosition } from '../../core/predictions/combos';
-import type { MarketLink } from '../../core/predictions/links';
-import { mergeLinked, type LinkedEvent } from '../../core/predictions/search';
+import { contractKeys, type MarketLink } from '../../core/predictions/links';
+import { leadingOutcome, mergeLinked, type LinkedEvent } from '../../core/predictions/search';
 import { Button, CopyButton, Empty, ErrorNote, Sheet, Spinner, TopBar } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { AddFundsSheet, type AddFundsPreset } from '../components/AddFundsSheet';
@@ -1236,10 +1245,10 @@ async function marketPage(
 
 type ListEvent = LinkedEvent;
 
-async function withLinks(events: ListEvent[]): Promise<Record<string, MarketLink>> {
-  const ids = events.filter((e) => e.outcomes.length === 1 && !e.linkId).map((e) => e.outcomes[0].marketId);
+async function withLinks(events: ListEvent[]): Promise<Record<string, MarketLink> | null> {
+  const ids = events.filter((e) => e.outcomes.length > 0 && !e.linkId).flatMap((e) => contractKeys(leadingOutcome(e)));
   if (!ids.length) return {};
-  return api.predictionLinks(ids).catch(() => ({}));
+  return api.predictionLinks(ids).catch(() => null);
 }
 
 /** Lists from earlier visits this session, shown at once while they refresh. */
@@ -1390,7 +1399,7 @@ export function ListSkeleton({ rows = 6 }: { rows?: number }) {
 
 function EventRow({ event }: { event: ListEvent }) {
   const single = event.outcomes.length === 1;
-  const lead = event.outcomes.reduce((best, o) => ((o.price ?? -1) > (best.price ?? -1) ? o : best));
+  const lead = leadingOutcome(event);
   const outcome = single ? (event.sides?.[0] ?? 'Yes') : (lead.label ?? lead.title);
   const ends = event.expiration ? Date.parse(event.expiration) : NaN;
   const details = [
@@ -1407,12 +1416,16 @@ function EventRow({ event }: { event: ListEvent }) {
       // Warm the market screen on press, so it opens with its data.
       onPointerDown={() => single && prefetchMarket(event.outcomes[0].marketId)}
       onClick={() =>
-        single ? navigate('/predict/market', { id: event.outcomes[0].marketId }) : navigate('/predict/event', { id: event.id })
+        single
+          ? navigate('/predict/market', { id: event.outcomes[0].marketId, ...venueHint(event.listedCount) })
+          : navigate('/predict/event', { id: event.id })
       }
     >
       <Thumb image={event.image} title={event.title} />
       <div className="main">
         <div className="title market-row-title">{event.title}</div>
+        {!single && <span className="small muted">Leader · </span>}
+        <ContractVenues count={event.listedCount} matched={single ? !!event.linkId : event.leadMatched} />
         <div className="sub ellipsis" title={details}>
           {details || event.category || 'Yes / No'}
         </div>
@@ -1476,6 +1489,7 @@ export function Thumb({ image, title }: { image?: string; title: string }) {
 function Positions({ accountId, combos }: { accountId: string; combos: boolean }) {
   // Shown at once on revisit, refreshed behind it.
   const { data, error } = usePositions(accountId);
+  const coverage = useContractLinks(data?.positions);
   // Same key and options as the combos screen, so the two share one cache entry.
   const comboQuery = useQuery<ComboPosition[]>(
     combos ? `predict:combos:${accountId}` : undefined,
@@ -1520,7 +1534,7 @@ function Positions({ accountId, combos }: { accountId: string; combos: boolean }
       )}
       <div className="stack" style={{ gap: 8 }} data-testid="position-list">
         {open.map((p) => (
-          <PositionCard key={p.key} p={p} accountId={accountId} />
+          <PositionCard coverage={coverage(p)} key={p.key} p={p} accountId={accountId} />
         ))}
       </div>
       {resolved.length > 0 && (
@@ -1528,7 +1542,7 @@ function Positions({ accountId, combos }: { accountId: string; combos: boolean }
           <div className="section-label">Resolved</div>
           <div className="stack" style={{ gap: 8 }}>
             {resolved.map((p) => (
-              <PositionCard key={p.key} p={p} accountId={accountId} />
+              <PositionCard coverage={coverage(p)} key={p.key} p={p} accountId={accountId} />
             ))}
           </div>
         </>
@@ -1586,6 +1600,7 @@ const CLOSED_PREVIEW = 5;
 function ClosedPositions({ history, realized }: { history: PositionView[]; realized?: number }) {
   const [all, setAll] = useState(false);
   const shown = all ? history : history.slice(0, CLOSED_PREVIEW);
+  const coverage = useContractLinks(shown);
   return (
     <>
       <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
@@ -1601,7 +1616,7 @@ function ClosedPositions({ history, realized }: { history: PositionView[]; reali
       </div>
       <div className="stack" style={{ gap: 8 }} data-testid="closed-list">
         {shown.map((p) => (
-          <ClosedCard key={p.key} p={p} />
+          <ClosedCard count={coverage(p).count} key={p.key} p={p} />
         ))}
       </div>
       {history.length > CLOSED_PREVIEW && (
@@ -1613,13 +1628,13 @@ function ClosedPositions({ history, realized }: { history: PositionView[]; reali
   );
 }
 
-function ClosedCard({ p }: { p: PositionView }) {
+function ClosedCard({ p, count }: { count?: number | null; p: PositionView }) {
   const pnl = p.realizedPnl ?? 0;
   return (
     <div className="position-card closed">
       <button
         className="position-main"
-        onClick={() => p.marketId && navigate('/predict/market', { id: p.marketId, outcome: p.outcome })}
+        onClick={() => p.marketId && navigate('/predict/market', { id: p.marketId, outcome: p.outcome, ...venueHint(count) })}
         disabled={!p.marketId}
       >
         <Thumb image={p.image} title={p.title} />
@@ -1629,6 +1644,7 @@ function ClosedCard({ p }: { p: PositionView }) {
           <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
             <span className={`outcome-pill ${outcomeTone(p.outcome)}`}>{p.outcome}</span>
             <VenueTag venue={p.venue} />
+            <ContractVenues count={count} />
             {p.avgPrice !== undefined && <span className="small muted num">Avg {cents(p.avgPrice)}</span>}
           </div>
         </div>
@@ -1643,10 +1659,11 @@ function ClosedCard({ p }: { p: PositionView }) {
   );
 }
 
-function PositionCard({ p, accountId }: { p: PositionView; accountId: string }) {
+function PositionCard({ p, accountId, coverage }: { coverage: Coverage; p: PositionView; accountId: string }) {
   const [showRedeem, setShowRedeem] = useState(false);
   const go = (side?: 'buy' | 'sell') =>
-    p.marketId && navigate('/predict/market', { id: p.marketId, outcome: p.outcome, ...(side ? { side } : {}) });
+    p.marketId &&
+    navigate('/predict/market', { id: p.marketId, outcome: p.outcome, ...venueHint(coverage.count), ...(side ? { side } : {}) });
   return (
     <div className="position-card">
       <button className="position-main" onClick={() => go()} disabled={!p.marketId}>
@@ -1660,6 +1677,7 @@ function PositionCard({ p, accountId }: { p: PositionView; accountId: string }) 
               {shareCount(p.shares)} shares
             </span>
             <VenueTag venue={p.venue} />
+            <ContractVenues count={coverage.count} matched={p.state === 'open' && coverage.matched} />
           </div>
           {p.avgPrice !== undefined && (
             <div className="small muted num" style={{ marginTop: 3 }}>
@@ -1751,6 +1769,7 @@ function Orders({ accountId }: { accountId: string }) {
   const { toast } = useWallet();
   const [open, setOpen] = useState(true);
   const { data: orders, error, reload } = useOrders(accountId, open);
+  const coverage = useContractLinks(orders);
   const [busy, setBusy] = useState<string>();
 
   const cancel = async (ids: string[] | 'all') => {
@@ -1797,21 +1816,21 @@ function Orders({ accountId }: { accountId: string }) {
       )}
       <div className="stack" style={{ gap: 8 }} data-testid="order-list">
         {orders?.map((o) => (
-          <OrderCard key={o.id} o={o} busy={busy} onCancel={() => cancel([o.id])} />
+          <OrderCard count={coverage(o).count} key={o.id} o={o} busy={busy} onCancel={() => cancel([o.id])} />
         ))}
       </div>
     </div>
   );
 }
 
-function OrderCard({ o, busy, onCancel }: { o: OrderView; busy?: string; onCancel: () => void }) {
+function OrderCard({ o, busy, onCancel, count }: { count?: number | null; o: OrderView; busy?: string; onCancel: () => void }) {
   const fillPct = o.shares > 0 ? Math.min(1, o.filled / o.shares) : 0;
   const shownPrice = o.avgFillPrice ?? o.price;
   return (
     <div className="position-card">
       <button
         className="position-main"
-        onClick={() => o.marketId && navigate('/predict/market', { id: o.marketId })}
+        onClick={() => o.marketId && navigate('/predict/market', { id: o.marketId, ...venueHint(count) })}
         disabled={!o.marketId}
       >
         <Thumb image={o.image} title={o.title} />
@@ -1826,6 +1845,7 @@ function OrderCard({ o, busy, onCancel }: { o: OrderView; busy?: string; onCance
               {shareCount(o.shares)} @ {cents(o.price)}
             </span>
             <VenueTag venue={o.venue} />
+            <ContractVenues count={count} />
           </div>
         </div>
         <div className="end">

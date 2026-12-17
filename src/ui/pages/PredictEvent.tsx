@@ -1,3 +1,5 @@
+import { ContractVenues, venueHint } from '../components/ContractVenues';
+import { useContractLinks } from '../lib/predictQueries';
 import { navigate, useRoute } from '../lib/router';
 import { cachedEvent } from '../lib/predictCache';
 import { Empty, Screen, TopBar } from '../components/ui';
@@ -8,6 +10,7 @@ import { compactUsd, pct, Thumb } from './Predict';
 export function PredictEvent() {
   const route = useRoute();
   const event = cachedEvent(route.query.get('id') ?? '');
+  const coverage = useContractLinks(event?.outcomes);
   if (!event) {
     return (
       <Screen className="predictions">
@@ -43,12 +46,17 @@ export function PredictEvent() {
         </div>
         <div className="list" data-testid="outcome-list">
           {outcomes.map((o) => (
-            <button key={o.marketId} className="list-item" onClick={() => navigate('/predict/market', { id: o.marketId })}>
+            <button
+              key={o.marketId}
+              className="list-item"
+              onClick={() => navigate('/predict/market', { id: o.marketId, ...venueHint(coverage(o).count) })}
+            >
               <div className="main">
                 <div className="title" style={{ fontSize: 13 }}>
                   {o.label ?? o.title}
                 </div>
                 {o.label && <div className="sub ellipsis">{o.title}</div>}
+                <ContractVenues {...coverage(o)} />
                 <div className="prob-bar" aria-hidden="true">
                   <span style={{ width: `${Math.round((o.price ?? 0) * 100)}%` }} />
                 </div>

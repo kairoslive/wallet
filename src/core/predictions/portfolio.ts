@@ -34,6 +34,7 @@ export interface PositionView {
   key: string;
   venue: Venue;
   marketId?: string;
+  conditionId?: string;
   title: string;
   subtitle?: string;
   image?: string;
@@ -68,6 +69,7 @@ export interface OrderView {
   id: string;
   venue: Venue;
   marketId?: string;
+  conditionId?: string;
   title: string;
   subtitle?: string;
   image?: string;
@@ -299,6 +301,7 @@ export function toPositionsView(
       key: `${tokenId ?? recordMarket(r)}:${resolved ? 'r' : 'o'}`,
       venue: venueOf(meta, r),
       marketId: meta?.marketId,
+      conditionId: meta?.conditionId,
       ...titles(meta, 'Unknown market'),
       image: meta?.image,
       outcome: outcomeOf(meta, r),
@@ -354,6 +357,7 @@ export function toHistoryView(
       key: `${tokenId}:c`,
       venue: venueOf(meta, r),
       marketId: meta?.marketId ?? str(r, 'market_id'),
+      conditionId: meta?.conditionId,
       ...titles(meta, fallback),
       image: meta?.image ?? str(r, 'icon'),
       outcome: outcomeOf(meta, r),
@@ -381,6 +385,7 @@ export function toOrderView(r: ApiRecord, metas: Map<string, MarketMeta>): Order
     id: str(r, 'orderId', 'id', 'order_id') ?? '',
     venue: venueOf(meta, r),
     marketId: meta?.marketId,
+    conditionId: meta?.conditionId,
     ...titles(meta, 'Unknown market'),
     image: meta?.image,
     side: str(r, 'side')?.toLowerCase() === 'sell' ? 'sell' : 'buy',

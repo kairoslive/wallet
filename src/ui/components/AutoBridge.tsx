@@ -1,3 +1,4 @@
+import { MarketVenues } from './ContractVenues';
 import { fundedTicket, ticketCents } from '../../core/predictions/fundedTicket';
 import { allInPrice, type RouteVenue } from '../../core/predictions/router';
 import type { TradingStatus, WalletRoute } from '../../core/predictions/types';
@@ -20,7 +21,7 @@ function VenueComparison({ ticket, route }: { ticket: Ticket; route?: WalletRout
   const { venues, status, listings } = ticket;
   return (
     <details className="bridge-leg" open>
-      <summary>Venue comparison · {listings.length === 1 ? '1 supported venue' : listings.length + ' linked'}</summary>
+      <summary>Venue comparison · {listings.length === 1 ? '1 supported venue' : listings.length + ' supported'}</summary>
       {listings.map((venue) => {
         const v = venues.find((x) => x.venue === venue);
         const ask = v?.asks.find((a) => a.size > 0);
@@ -306,6 +307,7 @@ function BridgeSheet({
     >
       <div ref={top} className="stack bridge-sheet">
         <strong>{title}</strong>
+        <MarketVenues />
         <div className="row spread">
           <span>Buy {view?.outcome ?? outcome}</span>
           <span className="small neg">Staging · Real funds</span>

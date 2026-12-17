@@ -214,7 +214,7 @@ import type {
   WalletRouteQuoteInput,
   ApiRecord,
 } from '../predictions/types';
-import { linkedListing, linkSide, lookupLinks, type MarketLink } from '../predictions/links';
+import { contractKeys, linkedListing, linkSide, lookupLinks, type MarketLink } from '../predictions/links';
 import { groupSearchHits, type SearchResult } from '../predictions/search';
 import {
   comboEnabled,
@@ -1802,11 +1802,7 @@ export class WalletService {
     const cfg = await this.kairosConfig();
     if (query.trim().length < 2) return [];
     const hits = await kairos.searchMarkets(cfg, query, { limit }, this.fetchFn);
-    const links = await lookupLinks(
-      cfg,
-      hits.map((h) => h.marketId),
-      this.fetchFn,
-    ).catch(() => ({}) as Record<string, MarketLink>);
+    const links = await lookupLinks(cfg, hits.flatMap(contractKeys), this.fetchFn, STAGING_BUILD).catch(() => null);
     return groupSearchHits(hits, links);
   }
 
@@ -1824,7 +1820,7 @@ export class WalletService {
 
   /** Links for many markets at once (market lists merge rows for the same question). */
   async predictionLinks(marketIds: string[]): Promise<Record<string, MarketLink>> {
-    return lookupLinks(await this.kairosConfig(), marketIds, this.fetchFn);
+    return lookupLinks(await this.kairosConfig(), marketIds, this.fetchFn, STAGING_BUILD);
   }
 
   /** Where the market's resolution stands, and its timeline. */

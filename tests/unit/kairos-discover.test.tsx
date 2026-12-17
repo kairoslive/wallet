@@ -22,6 +22,7 @@ const { api } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('../../src/shared/build', () => ({ STAGING_BUILD: true, BUILD_ID: 'test' }));
 vi.mock('../../src/ui/lib/api', () => ({ api }));
 vi.mock('../../src/ui/lib/store', () => ({
   useWallet: () => ({
@@ -114,10 +115,15 @@ it('filters and pages matched events, then opens the selected canonical side in 
   expect(api.predictionCatalog).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'next_page', q: 'Warriors' }));
 
   fireEvent.click(screen.getByRole('button', { name: /Warriors vs\. Mavericks/ }));
-  fireEvent.click(await screen.findByRole('button', { name: /Match winner/ }));
+  const contract = await screen.findByRole('button', { name: /Match winner/ });
+  expect(contract.textContent).toContain('2 venues · 1 trading');
+  expect(contract.textContent).toContain('SOR');
+  fireEvent.click(contract);
   expect((await screen.findByTestId('catalog-listings')).textContent).toMatch(/\d+ venues? · \d+ trading/);
   fireEvent.click(screen.getByRole('button', { name: 'Warriors' }));
   expect(await screen.findByRole('button', { name: /GSW/, pressed: true })).toBeTruthy();
+  expect((await screen.findByTestId('funded-summary')).textContent).toContain('Waiting for Kairos to verify');
+  expect(screen.getByTestId('review-order').textContent).toBe('Check saved route');
   expect(screen.getByRole('button', { name: /DAL/, pressed: false })).toBeTruthy();
   await waitFor(() =>
     expect(api.predictionPriceHistory).toHaveBeenCalledWith('hyperliquid:35891', expect.objectContaining({ outcomeIndex: 1 })),

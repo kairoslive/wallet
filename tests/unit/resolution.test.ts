@@ -79,6 +79,12 @@ describe('mergeLinked', () => {
         { provider: 'predictfun', marketId: '9', tokenIdYes: 'c', tokenIdNo: 'd', executable: true },
       ],
     });
+    const alias = ev('pm', 'polymarket', 100);
+    alias.outcomes[0].conditionId = '0x1';
+    const page = mergeLinked([alias], { '0x1': link });
+    expect(page[0]).toMatchObject({ listedCount: 2, markets: 1, linkId: 'L' });
+    expect(mergeLinked(page, null)[0].listedCount).toBe(2);
+    expect(mergeLinked([alias], null)[0].listedCount).toBeNull();
     const out = mergeLinked([ev('pm', 'polymarket', 100), ev('other', 'polymarket', 50), ev('predictfun:9', 'predictfun', 300)], {
       pm: link,
       'predictfun:9': link,

@@ -1,6 +1,9 @@
+import { ContractVenues } from '../components/ContractVenues';
+import { useContractLinks } from '../lib/predictQueries';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   comboEnabled,
+  legConditionId,
   comboRedeemMarket,
   comboUnits,
   type ComboInput,
@@ -62,6 +65,9 @@ export function PredictCombos() {
   );
 }
 
+const comboRef = (market: ComboMarket) => ({ marketId: market.id, conditionId: legConditionId(market.outcomes[0].id) });
+const heldRef = (leg: ComboPosition['legs'][number]) => ({ marketId: legConditionId(leg.legPositionId) });
+
 function ComboScreen({ accountId }: { accountId?: string }) {
   const route = useRoute();
   const tab = route.query.get('tab') === 'positions' ? 'positions' : 'build';
@@ -72,6 +78,7 @@ function ComboScreen({ accountId }: { accountId?: string }) {
     { refreshMs: 15_000 },
   );
   const [picks, setPicks] = useState<Pick[]>([]);
+  const coverage = useContractLinks(picks.map((p) => comboRef(p.market)));
   const [stake, setStake] = useState('');
   const [manageFunds, setManageFunds] = useState(false);
   const [trade, setTrade] = useState<{ input: ComboInput; picks?: Pick[]; position?: ComboPosition }>();
@@ -138,7 +145,11 @@ function ComboScreen({ accountId }: { accountId?: string }) {
                   <li key={market.id}>
                     <span>
                       <strong className="combo-pick-outcome">{outcome.label}</strong>
-                      <span>{market.title}</span>
+                      <span>
+                        {market.title}
+                        <br />
+                        <ContractVenues count={coverage(comboRef(market)).count} />
+                      </span>
                     </span>
                     <button className="icon-btn" aria-label={`Remove ${market.title}`} onClick={() => choose(market, outcome)}>
                       <Icon name="close" size={14} />
@@ -254,6 +265,7 @@ function ComboCatalog({ picks, onChoose }: { picks: Pick[]; onChoose: (market: C
     );
   }, [first.data, pages, term]);
 
+  const coverage = useContractLinks(markets.slice(0, limit).map(comboRef));
   const load = async () => {
     if (limit < markets.length) {
       setLimit((count) => count + 12);
@@ -313,7 +325,11 @@ function ComboCatalog({ picks, onChoose }: { picks: Pick[]; onChoose: (market: C
           <article className="combo-market" key={market.id}>
             <div className="combo-market-title">
               {market.image && <img className="market-thumb" src={market.image} alt="" loading="lazy" />}
-              <h3>{market.title}</h3>
+              <h3>
+                {market.title}
+                <br />
+                <ContractVenues count={coverage(comboRef(market)).count} />
+              </h3>
             </div>
             <div className="outcome-buttons">
               {market.outcomes.map((outcome, i) => {
@@ -364,6 +380,7 @@ function ComboHoldings({
   onSell: (position: ComboPosition) => void;
   onRedeem: (position: ComboPosition) => void;
 }) {
+  const coverage = useContractLinks(data?.flatMap((p) => p.legs.map(heldRef)));
   if (!accountId) return <Empty title="Switch to an EVM account to see your combos" />;
   if (error)
     return (
@@ -404,6 +421,8 @@ function ComboHoldings({
               <span>
                 <strong className="combo-pick-outcome">{leg.outcomeLabel ?? leg.outcome ?? 'Outcome'}</strong>
                 <span>{leg.title ?? 'Outcome'}</span>
+                <br />
+                <ContractVenues count={coverage(heldRef(leg)).count} />
               </span>
               <span
                 className={`small ${leg.legStatus === 'RESOLVED_WIN' ? 'pos' : leg.legStatus === 'RESOLVED_LOSS' ? 'neg' : 'muted'}`}
@@ -455,6 +474,7 @@ function ComboQuoteSheet({
   onClose: () => void;
   onDone: (confirmed: boolean) => void;
 }) {
+  const coverage = useContractLinks(picks?.map((p) => comboRef(p.market)) ?? position?.legs.map(heldRef));
   const buy = input.side === 'buy';
   const [quote, setQuote] = useState<ComboResult>();
   const [result, setResult] = useState<ComboResult>();
@@ -613,6 +633,8 @@ function ComboQuoteSheet({
               <span>
                 <strong className="combo-pick-outcome">{pick.outcome.label}</strong>
                 {pick.market.title}
+                <br />
+                <ContractVenues count={coverage(comboRef(pick.market)).count} />
               </span>
             </li>
           ))}
@@ -621,6 +643,8 @@ function ComboQuoteSheet({
               <span>
                 <strong className="combo-pick-outcome">{leg.outcomeLabel ?? leg.outcome}</strong>
                 {leg.title ?? 'Outcome'}
+                <br />
+                <ContractVenues count={coverage(heldRef(leg)).count} />
               </span>
             </li>
           ))}
