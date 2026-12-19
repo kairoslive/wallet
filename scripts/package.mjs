@@ -36,6 +36,7 @@ walk(dist);
 const referenced = [
   manifest.background.service_worker,
   manifest.action.default_popup,
+  manifest.side_panel.default_path,
   ...Object.values(manifest.icons),
   ...manifest.content_scripts.flatMap((c) => c.js),
 ];

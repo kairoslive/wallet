@@ -67,6 +67,11 @@ body {
   overflow: hidden;
 }
 
+body.side-panel {
+  width: 100%;
+  height: 100dvh;
+}
+
 ::selection {
   background: rgba(255, 255, 255, 0.18);
 }

@@ -19,6 +19,8 @@ One recovery phrase, one account list, both ecosystems: send, receive, swap and 
 
 ---
 
+To keep the wallet visible while browsing, click **Open in side panel** beside **Open in tab** on the wallet home screen. Drag the panel edge to resize it.
+
 ## Contents
 
 - [Features](#features)

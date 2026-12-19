@@ -12,6 +12,6 @@ export default defineConfig({
     target: 'chrome114',
     sourcemap: false,
     chunkSizeWarningLimit: 4000,
-    rollupOptions: { input: { popup: 'popup.html' } },
+    rollupOptions: { input: { popup: 'popup.html', sidepanel: 'sidepanel.html' } },
   },
 });

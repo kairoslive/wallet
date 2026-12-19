@@ -91,13 +91,16 @@ function isExtensionPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.url?.startsWith(chrome.runtime.getURL(''));
 }
 
-async function handleMessage(msg: Message): Promise<unknown> {
+async function handleMessage(msg: Message, panel: boolean): Promise<unknown> {
   await ready;
   if (msg.kind === 'wallet') {
     if (!allowed.has(msg.method)) throw new Error(`Unknown method ${msg.method}`);
     const fn = service[msg.method] as (...a: unknown[]) => unknown;
+    const wasUnlocked = service.isUnlocked();
     const result = await fn.apply(service, msg.args);
-    if (msg.method !== 'lock' && msg.method !== 'resetWallet') await touchAutoLock();
+    // A docked panel polls even while idle. Its input events explicitly signal activity.
+    if (msg.method !== 'lock' && msg.method !== 'resetWallet' && (!panel || msg.method === 'unlock' || !wasUnlocked))
+      await touchAutoLock();
     return result;
   }
   if (msg.kind === 'bg') {
@@ -110,7 +113,7 @@ async function handleMessage(msg: Message): Promise<unknown> {
 
 chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse: (r: Response) => void) => {
   if (!isExtensionPage(sender)) return false;
-  handleMessage(msg).then(
+  handleMessage(msg, new URL(sender.url!).pathname === '/sidepanel.html').then(
     (result) => sendResponse({ ok: true, result: result ?? null }),
     (e: Error) =>
       sendResponse({
@@ -174,7 +177,10 @@ async function broadcast() {
   );
 }
 
-service.onChange(() => void broadcast());
+service.onChange((event) => {
+  void broadcast();
+  if (event === 'lock') void chrome.runtime.sendMessage({ kind: 'walletLocked' }).catch(() => {});
+});
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== DAPP_PORT) return;

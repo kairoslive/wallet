@@ -68,7 +68,7 @@ export function App() {
 
   useEffect(() => {
     // Full-page layout when opened in a tab (onboarding, expand view) rather than the toolbar popup.
-    const isTab = route.query.get('tab') === '1' || window.innerWidth > 420;
+    const isTab = !document.body.classList.contains('side-panel') && (route.query.get('tab') === '1' || window.innerWidth > 420);
     document.body.classList.toggle('tab', isTab);
   }, [route]);
 

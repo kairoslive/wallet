@@ -13,6 +13,15 @@ import { Icon } from '../components/Icon';
 export function Home() {
   const { state, account, networks, activeNetworks, refresh, toast } = useWallet();
   const route = useRoute();
+  // Resolve the window before the click so open() runs directly in the user gesture.
+  const [panelWindow, setPanelWindow] = useState<number>();
+  useEffect(() => {
+    if (document.body.classList.contains('side-panel') || !globalThis.chrome?.sidePanel?.open) return;
+    void chrome.windows
+      .getCurrent()
+      .then((win) => setPanelWindow(win.id))
+      .catch(() => {});
+  }, []);
   const routeTab = route.query.get('tab') === 'activity' ? 'activity' : 'tokens';
   const [tab, setTab] = useState<'tokens' | 'activity'>(routeTab);
   useEffect(() => setTab(routeTab), [routeTab]);
@@ -95,6 +104,23 @@ export function Home() {
           <Icon name="chevronDown" size={14} />
         </button>
         <div className="spacer" />
+        {panelWindow !== undefined && (
+          <button
+            className="icon-btn"
+            aria-label="Open in side panel"
+            title="Open in side panel"
+            onClick={() => {
+              void chrome.sidePanel.open({ windowId: panelWindow }).then(
+                () => {
+                  if (!document.body.classList.contains('tab')) window.close();
+                },
+                () => toast('Could not open the side panel. Try again from the wallet popup.', true),
+              );
+            }}
+          >
+            <Icon name="panel" size={17} />
+          </button>
+        )}
         <button
           className="icon-btn"
           aria-label="Open in tab"

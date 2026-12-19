@@ -50,12 +50,17 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     void refresh();
     const onFocus = () => void refresh();
     window.addEventListener('focus', onFocus);
+    const onMessage = (message: { kind?: string }) => {
+      if (message?.kind === 'walletLocked') void refresh();
+    };
+    if (document.body.classList.contains('side-panel')) chrome.runtime.onMessage.addListener(onMessage);
     // Keep the auto-lock timer alive while the UI is in use.
     const ping = () => void bg('activity').catch(() => {});
     window.addEventListener('pointerdown', ping);
     window.addEventListener('keydown', ping);
     return () => {
       window.removeEventListener('focus', onFocus);
+      if (document.body.classList.contains('side-panel')) chrome.runtime.onMessage.removeListener(onMessage);
       window.removeEventListener('pointerdown', ping);
       window.removeEventListener('keydown', ping);
     };
