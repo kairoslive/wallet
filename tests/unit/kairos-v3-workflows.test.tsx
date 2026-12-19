@@ -173,7 +173,7 @@ it('shows the exact funded order, venue debit and fees before confirmation, and 
   api.predictionFundedBuyStatus.mockResolvedValue(tradePlan('completed'));
   const sheet = openFundedOrder();
 
-  const confirm = await sheet.findByRole('button', { name: 'Confirm funded buy' });
+  const confirm = await sheet.findByRole('button', { name: 'Slide to confirm funded buy' });
   expect(api.predictionPrepareFundedBuy).toHaveBeenCalledExactlyOnceWith(ACCOUNT, {
     marketId: market.marketId,
     tokenId: '102',
@@ -188,6 +188,8 @@ it('shows the exact funded order, venue debit and fees before confirmation, and 
   expect(sheet.getByText('USDC from Arbitrum').parentElement?.textContent).toContain('5.4');
   expect(api.predictionExecuteFundedBuy).not.toHaveBeenCalled();
 
+  fireEvent.click(confirm);
+  expect(api.predictionExecuteFundedBuy).not.toHaveBeenCalled();
   fireEvent.click(confirm);
   fireEvent.click(await sheet.findByRole('button', { name: 'Check status' }));
   await sheet.findByText(/order accepted by the venue/i);
@@ -205,9 +207,11 @@ it('reads an existing funded plan after an uncertain submit and shows when the b
     }),
   );
   const sheet = openFundedOrder();
-  fireEvent.click(await sheet.findByRole('button', { name: 'Confirm funded buy' }));
+  const confirm = await sheet.findByRole('button', { name: 'Slide to confirm funded buy' });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
   await sheet.findByText('Request timed out');
-  expect(sheet.queryByRole('button', { name: 'Confirm funded buy' })).toBeNull();
+  expect(sheet.queryByRole('button', { name: 'Slide to confirm funded buy' })).toBeNull();
   fireEvent.click(sheet.getByRole('button', { name: 'Check status' }));
   await sheet.findByText('The venue declined this order.');
   expect(sheet.getByText(/Bridged funds are available/i)).toBeTruthy();
@@ -222,7 +226,9 @@ it('allows a fresh funded review once the existing plan is confirmed to need sig
   api.predictionExecuteFundedBuy.mockRejectedValue(new Error('Request timed out'));
   api.predictionFundedBuyStatus.mockResolvedValue(tradePlan('needs_signatures'));
   const sheet = openFundedOrder();
-  fireEvent.click(await sheet.findByRole('button', { name: 'Confirm funded buy' }));
+  const confirm = await sheet.findByRole('button', { name: 'Slide to confirm funded buy' });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
   await sheet.findByText('Request timed out');
   expect(sheet.queryByRole('button', { name: 'Review a fresh plan' })).toBeNull();
   fireEvent.click(sheet.getByRole('button', { name: 'Check status' }));

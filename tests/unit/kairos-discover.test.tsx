@@ -89,10 +89,11 @@ it('still opens a linked event directly and carries the canonical side into the 
   fireEvent.click(contract);
   expect((await screen.findByTestId('catalog-listings')).textContent).toMatch(/\d+ venues? · \d+ trading/);
   fireEvent.click(screen.getByRole('button', { name: 'Warriors' }));
-  expect(await screen.findByRole('button', { name: /GSW/, pressed: true })).toBeTruthy();
+  expect(await screen.findByText('GSW', { selector: '.ticket-contract .outcome-pill' })).toBeTruthy();
   expect((await screen.findByTestId('funded-summary')).textContent).toContain('Waiting for Kairos to verify');
   expect(screen.getByTestId('review-order').textContent).toBe('Check saved route');
-  expect(screen.getByRole('button', { name: /DAL/, pressed: false })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /DAL/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
   await waitFor(() =>
     expect(api.predictionPriceHistory).toHaveBeenCalledWith('hyperliquid:35891', expect.objectContaining({ outcomeIndex: 1 })),
   );

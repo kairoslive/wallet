@@ -559,6 +559,7 @@ test('pays the fees by itself when a buy is refused for them, then shows the buy
   const page = await setUp(openWallet);
   await go(page, `/predict/market?id=${MARKET_ID}`);
   await expect(page.getByTestId('market-title')).toContainText('rain in Lisbon', { timeout: 30_000 });
+  await page.locator('.ticket-outcomes button').first().click();
   await page.getByLabel('Order type').selectOption('limit');
   await page.getByLabel('Limit price (¢)').fill('50');
   await page.locator('#trade-amount').fill('5');
@@ -578,7 +579,9 @@ test('pays the fees by itself when a buy is refused for them, then shows the buy
   expect(orderSignatures).toBe(0);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-order-review.png` });
 
-  await page.getByTestId('place-order').click();
+  await expect(page.getByTestId('place-order')).toBeEnabled();
+  await page.getByTestId('place-order').press('Enter');
+  await page.getByTestId('place-order').press('Enter');
   await expect(page.getByTestId('order-result')).toContainText('Order placed');
   expect(orderSignatures).toBe(1);
 });
@@ -589,12 +592,15 @@ test('pays a trade’s fee by itself right after the order is placed', async ({ 
   const page = await setUp(openWallet);
   await go(page, `/predict/market?id=${MARKET_ID}`);
   await expect(page.getByTestId('market-title')).toContainText('rain in Lisbon', { timeout: 30_000 });
+  await page.locator('.ticket-outcomes button').first().click();
   await page.getByLabel('Order type').selectOption('limit');
   await page.getByLabel('Limit price (¢)').fill('50');
   await page.locator('#trade-amount').fill('5');
   await page.getByTestId('review-order').click();
   await expect(page.getByTestId('estimated-fee')).toContainText('paid right after', { timeout: 30_000 });
-  await page.getByTestId('place-order').click();
+  await expect(page.getByTestId('place-order')).toBeEnabled();
+  await page.getByTestId('place-order').press('Enter');
+  await page.getByTestId('place-order').press('Enter');
   await expect(page.getByTestId('order-result')).toContainText('Order placed');
 
   // Nothing else is clicked: the wallet opens, signs and follows the payment from the background.

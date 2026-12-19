@@ -1,3 +1,5 @@
+import { useOrderFills } from '../components/useOrderFills';
+import { OrderPulse, SlideOrder } from '../components/SlideOrder';
 import { MarketCoverage, MarketVenues } from '../components/ContractVenues';
 import { linkedListing, linkSide } from '../../core/predictions/links';
 import { STAGING_BUILD } from '../../shared/build';
@@ -42,7 +44,7 @@ import {
 import { Button, ErrorNote, Field, Screen, Sheet, Spinner, TopBar } from '../components/ui';
 import { PriceChart, type ScrubPoint } from '../components/PriceChart';
 import { Icon } from '../components/Icon';
-import { OrderbookSheet, type BookPick } from '../components/OrderbookSheet';
+import { OrderbookSheet } from '../components/OrderbookSheet';
 import type { FeedStatus } from '../components/useOrderbook';
 import { useMarketVenues, type MarketSide, type SideVenue } from '../components/useMarketVenues';
 import { cents, pct, Thumb, perpsUsdc, shortfallText, venueHold, venueShortfall, venueStatus, VenueSheet } from './Predict';
@@ -78,7 +80,8 @@ const midpoint = (bid?: number, ask?: number) => (bid !== undefined && ask !== u
 
 export function PredictMarket() {
   const route = useRoute();
-  return <MarketScreen key={route.query.toString()} />;
+  const { account } = useWallet();
+  return <MarketScreen key={JSON.stringify([account?.id, route.query.toString()])} />;
 }
 
 function MarketScreen() {
@@ -94,10 +97,13 @@ function MarketScreen() {
   const missingMatch = expectedMatch && !link;
   const venues = useMarketVenues(market, link);
   const [showBook, setShowBook] = useState(false);
-  /** A price level clicked in the order book; `n` makes repeat clicks on the same level apply again. */
-  const [pick, setPick] = useState<BookPick & { n: number }>();
-  /** "Sell" on the position card: switches the trade panel to selling that outcome. */
-  const [sellRequest, setSellRequest] = useState<{ outcome: string; n: number }>();
+  const [ticket, setTicket] = useState<{ side: Side; price?: number; amount?: string } | undefined>(() =>
+    route.query.get('side') === 'sell' ? { side: 'sell' } : catalogToken ? { side: 'buy' } : undefined,
+  );
+  function startTicket(name: string, side: Side, price?: number, amount?: string) {
+    setOutcome(name);
+    setTicket({ side, price, amount });
+  }
   const accountId = account?.evmAddress ? account.id : undefined;
   const holdings = useAllHoldings(
     accountId,
@@ -144,7 +150,9 @@ function MarketScreen() {
   }
 
   // The ticket, history and order book should all refer to the same outcome.
-  const requested = chosen ?? (catalogToken ? market.tokens[catalogOutcomeIndex].outcome : route.query.get('outcome'));
+  const heldSides = venues.sides.filter((s) => heldOn(s, holdings).length);
+  const requested =
+    chosen ?? (catalogToken ? market.tokens[catalogOutcomeIndex].outcome : route.query.get('outcome')) ?? heldSides[0]?.name;
   const outcomeIndex = Math.max(
     0,
     market.tokens.findIndex((t) => t.outcome.toLowerCase() === requested?.toLowerCase()),
@@ -165,7 +173,8 @@ function MarketScreen() {
     >
       <Screen className="predictions prediction-detail">
         <TopBar
-          title="Predictions"
+          title={ticket ? 'Amount' : 'Predictions'}
+          onBack={ticket ? () => setTicket(undefined) : undefined}
           right={
             <div className="row">
               <span className="price-feed small muted" role="status">
@@ -190,52 +199,82 @@ function MarketScreen() {
             </div>
           }
         />
-        <div className="screen-body market-screen">
+        <div key={ticket ? 'ticket' : 'chart'} className={`screen-body market-screen ${ticket ? 'ticket-step' : ''}`}>
           <div className="stack prediction-analysis">
             <MarketHeader market={market} />
             <ResolvedBanner market={market} />
-            <ChartSection market={market} livePrice={livePrice} outcomeIndex={outcomeIndex} />
-            {holdings && (
+            {!ticket && <ChartSection market={market} livePrice={livePrice} outcomeIndex={outcomeIndex} />}
+            {!ticket && holdings && (
               <YourPosition
                 market={market}
                 sides={venues.sides}
                 holdings={holdings}
-                onSell={(outcome) => setSellRequest({ outcome, n: (sellRequest?.n ?? 0) + 1 })}
+                onTrade={(name, side, shares) =>
+                  startTicket(name, side, undefined, side === 'sell' ? String(floorTo(shares, 0.01)) : undefined)
+                }
               />
             )}
           </div>
-          <TradePanel
-            matched={matched}
-            listings={[...new Set(link?.markets.map((m) => m.venue))]}
-            checkingLinks={checkingLinks || !!linkError || missingMatch}
-            linkStatus={
-              checkingLinks
-                ? 'Checking linked venues…'
-                : linkError
-                  ? expectedMatch
-                    ? 'Could not load linked venues. Retrying automatically.'
-                    : 'Could not load linked venues. Reopen the market to retry.'
-                  : missingMatch
-                    ? 'Waiting for Kairos to verify this match. Retrying automatically.'
-                    : link?.markets.length
-                      ? 'Could not verify this outcome against the matched market.'
-                      : 'This market has no linked venues.'
-            }
-            market={market}
-            outcome={outcome}
-            setOutcome={setOutcome}
-            sides={venues.sides}
-            feed={venues.feed}
-            holdings={holdings}
-            pick={pick}
-            sellRequest={sellRequest}
-          />
-          <div className="stack prediction-extras">
-            {accountId && (
-              <PositionTools accountId={accountId} market={market} initialToken={market.tokens[outcomeIndex]?.tokenId} />
-            )}
-            <About market={market} />
-          </div>
+          {!ticket &&
+            market.status === 'open' &&
+            !heldSides.length &&
+            (accountId && !holdings ? (
+              <div className="small muted" role="status">
+                Checking positions…
+              </div>
+            ) : (
+              <div className="outcome-buttons ticket-outcomes">
+                {venues.sides.map((s) => (
+                  <button
+                    key={s.name}
+                    className={`outcome-btn ${toneOf(market, s.name)}`}
+                    onClick={() => startTicket(s.name, 'buy')}
+                  >
+                    <span className="ellipsis">{s.name}</span>
+                    <span className="outcome-price num">{cents(s.bestAsk?.allIn ?? market.tokens[s.index]?.price)}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          {ticket && (
+            <TradePanel
+              key={JSON.stringify([outcome, ticket])}
+              initial={ticket}
+              onFinish={() => setTicket(undefined)}
+              matched={matched}
+              listings={[...new Set(link?.markets.map((m) => m.venue))]}
+              checkingLinks={checkingLinks || !!linkError || missingMatch}
+              linkStatus={
+                checkingLinks
+                  ? 'Checking linked venues…'
+                  : linkError
+                    ? expectedMatch
+                      ? 'Could not load linked venues. Retrying automatically.'
+                      : 'Could not load linked venues. Reopen the market to retry.'
+                    : missingMatch
+                      ? 'Waiting for Kairos to verify this match. Retrying automatically.'
+                      : link?.markets.length
+                        ? 'Could not verify this outcome against the matched market.'
+                        : 'This market has no linked venues.'
+              }
+              market={market}
+              outcome={outcome}
+              sides={venues.sides}
+              feed={venues.feed}
+              holdings={holdings}
+            />
+          )}
+          {!ticket && (
+            <div className="stack prediction-extras">
+              {accountId && (
+                <details className="ticket-tools">
+                  <summary>Position tools</summary>
+                  <PositionTools accountId={accountId} market={market} initialToken={market.tokens[outcomeIndex]?.tokenId} />
+                </details>
+              )}
+              <About market={market} />
+            </div>
+          )}
         </div>
         {showBook && (
           <OrderbookSheet
@@ -245,7 +284,7 @@ function MarketScreen() {
             feed={venues.sides[0]?.venues[0]?.feed ?? 'connecting'}
             onClose={() => setShowBook(false)}
             onPick={(p) => {
-              setPick({ ...p, n: (pick?.n ?? 0) + 1 });
+              startTicket(p.outcome, p.side, p.price);
               setShowBook(false);
             }}
           />
@@ -439,12 +478,12 @@ function YourPosition({
   market,
   sides,
   holdings,
-  onSell,
+  onTrade,
 }: {
   market: MarketDetail;
   sides: MarketSide[];
   holdings: Record<string, Record<string, number>>;
-  onSell: (outcome: string) => void;
+  onTrade: (outcome: string, side: Side, shares: number) => void;
 }) {
   const { account } = useWallet();
   // Average entry from Kairos positions, weighted across every venue the shares are on.
@@ -474,29 +513,38 @@ function YourPosition({
     <div className="your-position" data-testid="your-position">
       <div className="section-label">Your position</div>
       {rows.map(({ s, shares, value, avg, pnl }) => (
-        <div key={s.name} className="your-position-row">
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <span className={`outcome-pill ${toneOf(market, s.name)}`}>{s.name}</span>
-              <span className="num nowrap" style={{ fontWeight: 600 }}>
-                {fmtShares(shares)} shares
-              </span>
-            </div>
-            <div className="small muted num" style={{ marginTop: 3 }}>
-              {avg !== undefined ? `Avg ${cents(avg)} · ` : ''}pays {usd(shares)} if {s.name} wins
-            </div>
-          </div>
-          <div className="nowrap num" style={{ textAlign: 'right' }}>
-            <div style={{ fontWeight: 600 }}>{value > 0 ? usd(value) : '—'}</div>
-            {pnl !== undefined && (
-              <div className={`small ${pnl >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 550 }}>
-                {pnl >= 0 ? '+' : '−'}${Math.abs(pnl).toFixed(2)}
+        <div key={s.name} className="stack held-contract">
+          <div className="your-position-row">
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="row" style={{ gap: 8 }}>
+                <span className={`outcome-pill ${toneOf(market, s.name)}`}>{s.name}</span>
+                <span className="num nowrap" style={{ fontWeight: 600 }}>
+                  {fmtShares(shares)} shares
+                </span>
               </div>
-            )}
+              <div className="small muted num" style={{ marginTop: 3 }}>
+                {avg !== undefined ? `Avg ${cents(avg)} · ` : ''}pays {usd(shares)} if {s.name} wins
+              </div>
+            </div>
+            <div className="nowrap num" style={{ textAlign: 'right' }}>
+              <div style={{ fontWeight: 600 }}>{value > 0 ? usd(value) : '—'}</div>
+              {pnl !== undefined && (
+                <div className={`small ${pnl >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 550 }}>
+                  {pnl >= 0 ? '+' : '−'}${Math.abs(pnl).toFixed(2)}
+                </div>
+              )}
+            </div>
           </div>
-          <button className="mini-btn strong" onClick={() => onSell(s.name)} data-testid="sell-held">
-            Sell
-          </button>
+          {market.status === 'open' && (
+            <div className="held-actions">
+              <Button variant="secondary" onClick={() => onTrade(s.name, 'buy', shares)}>
+                Buy more
+              </Button>
+              <Button onClick={() => onTrade(s.name, 'sell', shares)} data-testid="sell-held">
+                Sell
+              </Button>
+            </div>
+          )}
         </div>
       ))}
     </div>
@@ -557,9 +605,8 @@ function TradePanel({
   feed,
   holdings,
   outcome,
-  setOutcome,
-  pick,
-  sellRequest,
+  initial,
+  onFinish,
 }: {
   matched: boolean;
   listings: Venue[];
@@ -570,34 +617,33 @@ function TradePanel({
   feed: FeedStatus;
   holdings?: Record<string, Record<string, number>>;
   outcome: string;
-  setOutcome: (outcome: string) => void;
-  pick?: BookPick & { n: number };
-  sellRequest?: { outcome: string; n: number };
+  initial: { side: Side; price?: number; amount?: string };
+  onFinish: () => void;
 }) {
   const { account } = useWallet();
   const accountId = account?.evmAddress ? account.id : undefined;
   const { data: status, reload } = useTradingStatus(accountId);
-  const route = useRoute();
-  // Positions link here with ?side=sell&outcome=Yes to start a sell (or buy more) of that outcome.
-  const [side, setSide] = useState<Side>(route.query.get('side') === 'sell' ? 'sell' : 'buy');
-  const [kind, setKind] = useState<OrderKind>('market');
+  const [side, setSide] = useState<Side>(initial.side);
+  const [kind, setKind] = useState<OrderKind>(initial.price === undefined ? 'market' : 'limit');
   const [tif, setTif] = useState<TimeInForce>('GTC');
-  const [amount, setAmount] = useState('');
+  const [amount, setAmount] = useState(initial.amount ?? '');
   const [priceCents, setPriceCents] = useState('');
-  const [confirming, setConfirming] = useState(false);
+  // Live books and holdings can change during review or after a fill. Keep the reviewed
+  // route mounted through the result, even if selling emptied the position.
+  const [review, setReview] = useState<{ linked: boolean; plan: typeof plan; sellLegs: typeof sellLegs }>();
   const [venueOpen, setVenueOpen] = useState<Venue>();
   const [polymarketSetupNeeded, setPolymarketSetupNeeded] = useState(false);
   const [showRoute, setShowRoute] = useState(false);
   const [buySlippage, setBuySlippage] = useState(5);
   // A review belongs to the account that opened it.
   useEffect(() => {
-    setConfirming(false);
+    setReview(undefined);
     setVenueOpen(undefined);
     setPolymarketSetupNeeded(false);
   }, [account?.id]);
 
   const openPolymarketSetup = () => {
-    setConfirming(false);
+    setReview(undefined);
     setPolymarketSetupNeeded(true);
     setVenueOpen('polymarket');
     void reload();
@@ -609,34 +655,10 @@ function TradePanel({
   const decimals = Math.max(0, Math.round(-Math.log10(market.tickSize)) - 2);
   const amt = Number(amount);
 
-  // A level picked in the order book becomes a limit order at that price: asks → buy, bids → sell.
-  const skipSeed = useRef(false);
+  const skipSeed = useRef(initial.price !== undefined);
   useEffect(() => {
-    if (!pick) return;
-    const next = market.tokens.find((t) => t.outcome.toLowerCase() === pick.outcome.toLowerCase())?.outcome ?? pick.outcome;
-    skipSeed.current = next !== outcome || pick.side !== side || kind !== 'limit';
-    setOutcome(next);
-    setSide(pick.side);
-    setKind('limit');
-    setPriceCents((roundToTick(pick.price, market.tickSize) * 100).toFixed(decimals));
-    document.getElementById('trade-amount')?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pick?.n]);
-
-  // "Sell" on the position card: sell that outcome, starting from everything held.
-  useEffect(() => {
-    if (!sellRequest) return;
-    setSide('sell');
-    setKind('market');
-    setOutcome(sellRequest.outcome);
-    const s = sides.find((x) => x.name === sellRequest.outcome);
-    const h = s ? heldOn(s, holdings).reduce((a, x) => a + x.shares, 0) : 0;
-    setAmount(h > 0 ? String(floorTo(h, 0.01)) : '');
-    const input = document.getElementById('trade-amount');
-    input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    input?.focus({ preventScroll: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sellRequest?.n]);
+    if (initial.price !== undefined) setPriceCents((roundToTick(initial.price, market.tickSize) * 100).toFixed(decimals));
+  }, [initial.price, market.tickSize, decimals]);
 
   // Seed the limit price from the primary market's quote whenever the outcome or side changes.
   useEffect(() => {
@@ -825,22 +847,13 @@ function TradePanel({
         </select>
       </div>
 
-      <div className="outcome-buttons">
-        {sides.map((s) => {
-          const p = side === 'buy' ? (kind === 'market' ? s.bestAsk?.allIn : s.venues[0].book?.asks[0]?.price) : s.bestBid?.price;
-          return (
-            <button
-              key={s.name}
-              title={s.name}
-              className={`outcome-btn ${toneOf(market, s.name)} ${outcome === s.name ? 'selected' : ''}`}
-              onClick={() => setOutcome(s.name)}
-              aria-pressed={outcome === s.name}
-            >
-              <span className="ellipsis">{s.name}</span>
-              <span className="outcome-price num">{cents(p ?? market.tokens[s.index]?.price)}</span>
-            </button>
-          );
-        })}
+      <div className="ticket-contract">
+        <span className={`outcome-pill ${toneOf(market, outcome)}`}>{outcome}</span>
+        <span className="num">
+          {cents(
+            side === 'buy' ? (sideData?.bestAsk?.allIn ?? market.tokens[sideData?.index ?? 0]?.price) : sideData?.bestBid?.price,
+          )}
+        </span>
       </div>
 
       <div>
@@ -1057,10 +1070,10 @@ function TradePanel({
               block
               className={`trade-cta ${toneOf(market, outcome)}`}
               disabled={!ready}
-              onClick={() => setConfirming(true)}
+              onClick={() => setReview({ linked, plan, sellLegs })}
               data-testid="review-order"
             >
-              {side === 'buy' ? `Buy ${outcome}` : `Sell ${outcome}`}
+              Review {side} · {outcome}
             </Button>
           )}
           {STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && !smartBuy && (
@@ -1081,94 +1094,102 @@ function TradePanel({
           }}
         />
       )}
-      {confirming && account && side === 'buy' && kind === 'market' && plan && (
+      {review && account && side === 'buy' && kind === 'market' && review.plan && (
         <RouteSheet
           accountId={account.id}
           market={market}
           outcome={outcome}
-          plan={plan}
+          plan={review.plan}
           slippageCents={buySlippage}
           budget={amt}
-          linked={linked}
-          setupVenues={plan.legs
+          linked={review.linked}
+          setupVenues={review.plan.legs
             .filter((l) => l.shares > 0 && l.venue !== 'polymarket' && venueStatus(status, l.venue)?.next === 'setup')
             .map((l) => l.venue)}
-          onClose={() => setConfirming(false)}
-          onDone={() => setAmount('')}
+          onClose={() => setReview(undefined)}
+          onDone={onFinish}
           onPolymarketSetup={openPolymarketSetup}
         />
       )}
-      {confirming && account && side === 'sell' && kind === 'market' && linked && sellLegs && sellLegs.length > 0 && (
-        <RoutedSellSheet
-          accountId={account.id}
-          market={market}
-          tone={toneOf(market, outcome)}
-          outcome={outcome}
-          orders={sellLegs.map((l) => ({
-            key: l.v.key,
-            venue: l.v.venue,
-            outcome: l.v.outcome,
-            side: 'sell' as const,
-            price: l.limit,
-            size: l.shares,
-            timeInForce: 'FAK' as TimeInForce,
-            avg: l.avg,
-          }))}
-          setupVenues={[
-            ...new Set(
-              sellLegs.map((l) => l.v.venue).filter((v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup'),
-            ),
-          ]}
-          notices={notices.filter((n) => n.level === 'danger')}
-          onClose={() => setConfirming(false)}
-          onDone={() => setAmount('')}
-          onPolymarketSetup={openPolymarketSetup}
-        />
-      )}
-      {confirming && account && ((side === 'sell' && (kind === 'limit' || !linked)) || (side === 'buy' && kind === 'limit')) && (
-        <OrderSheet
-          accountId={account.id}
-          market={market}
-          tone={toneOf(market, outcome)}
-          orders={
-            kind === 'limit'
-              ? [
-                  {
-                    key: market.marketId,
-                    venue: market.venue,
-                    outcome: primary?.outcome ?? outcome,
-                    side,
-                    price: limitPrice,
-                    size: limitShares,
-                    timeInForce: tif,
-                  },
-                ]
-              : (sellLegs ?? []).map((l) => ({
-                  key: l.v.key,
-                  venue: l.v.venue,
-                  outcome: l.v.outcome,
-                  side,
-                  price: l.limit,
-                  size: l.shares,
-                  timeInForce: 'FAK' as TimeInForce,
-                  avg: l.avg,
-                }))
-          }
-          kind={kind}
-          outcome={outcome}
-          setupVenues={[
-            ...new Set(
-              (kind === 'limit' ? [market.venue] : (sellLegs ?? []).map((l) => l.v.venue)).filter(
-                (v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup',
+      {review &&
+        account &&
+        side === 'sell' &&
+        kind === 'market' &&
+        review.linked &&
+        review.sellLegs &&
+        review.sellLegs.length > 0 && (
+          <RoutedSellSheet
+            accountId={account.id}
+            market={market}
+            outcome={outcome}
+            orders={review.sellLegs.map((l) => ({
+              key: l.v.key,
+              venue: l.v.venue,
+              outcome: l.v.outcome,
+              side: 'sell' as const,
+              price: l.limit,
+              size: l.shares,
+              timeInForce: 'FAK' as TimeInForce,
+              avg: l.avg,
+            }))}
+            setupVenues={[
+              ...new Set(
+                review.sellLegs
+                  .map((l) => l.v.venue)
+                  .filter((v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup'),
               ),
-            ),
-          ]}
-          notices={notices.filter((n) => n.level === 'danger')}
-          onClose={() => setConfirming(false)}
-          onDone={() => setAmount('')}
-          onPolymarketSetup={openPolymarketSetup}
-        />
-      )}
+            ]}
+            notices={notices.filter((n) => n.level === 'danger')}
+            onClose={() => setReview(undefined)}
+            onDone={onFinish}
+            onPolymarketSetup={openPolymarketSetup}
+          />
+        )}
+      {review &&
+        account &&
+        ((side === 'sell' && (kind === 'limit' || !review.linked)) || (side === 'buy' && kind === 'limit')) && (
+          <OrderSheet
+            accountId={account.id}
+            market={market}
+            orders={
+              kind === 'limit'
+                ? [
+                    {
+                      key: market.marketId,
+                      venue: market.venue,
+                      outcome: primary?.outcome ?? outcome,
+                      side,
+                      price: limitPrice,
+                      size: limitShares,
+                      timeInForce: tif,
+                    },
+                  ]
+                : (review.sellLegs ?? []).map((l) => ({
+                    key: l.v.key,
+                    venue: l.v.venue,
+                    outcome: l.v.outcome,
+                    side,
+                    price: l.limit,
+                    size: l.shares,
+                    timeInForce: 'FAK' as TimeInForce,
+                    avg: l.avg,
+                  }))
+            }
+            kind={kind}
+            outcome={outcome}
+            setupVenues={[
+              ...new Set(
+                (kind === 'limit' ? [market.venue] : (review.sellLegs ?? []).map((l) => l.v.venue)).filter(
+                  (v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup',
+                ),
+              ),
+            ]}
+            notices={notices.filter((n) => n.level === 'danger')}
+            onClose={() => setReview(undefined)}
+            onDone={onFinish}
+            onPolymarketSetup={openPolymarketSetup}
+          />
+        )}
     </div>
   );
 }
@@ -1266,6 +1287,7 @@ function RouteSheet({
   const [expired, setExpired] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [result, setResult] = useState<RouteExecution>();
+  const { legs: tracked, waiting } = useOrderFills(accountId, result?.legs);
   const [error, setError] = useState<string>();
   // One venue's buy is one order: quote it, so its Kairos fee shows before it's signed.
   const single = !routed && legs.length === 1;
@@ -1375,6 +1397,10 @@ function RouteSheet({
           return;
         }
         const leg = legFromOrder(legs[0].venue, legs[0].key, legs[0].shares, confirmed.result);
+        if (confirmed.result.filledSize == null && leg.status === 'filled') {
+          leg.status = 'unknown';
+          leg.filled = undefined;
+        }
         r = { mode: 'wallet', legs: [leg], filled: leg.filled ?? 0, uncertain: leg.status === 'unknown' };
       } else {
         r =
@@ -1421,20 +1447,20 @@ function RouteSheet({
   };
 
   if (phase !== 'review' && (result || phase === 'sending')) {
-    const filled = result?.filled ?? 0;
-    const working = result?.legs.some((l) => l.status === 'working');
+    const filled = Math.max(result?.filled ?? 0, tracked?.reduce((sum, l) => sum + (l.filled ?? 0), 0) ?? 0);
+    const working = tracked?.some((l) => l.status === 'working');
     return (
       <Sheet
         title={phase === 'sending' ? 'Submitting order' : 'Order results'}
         onClose={phase === 'sending' ? () => undefined : finish}
       >
         <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
-          <div className={`exec-hero ${phase}`}>
+          <div role="status" className={`exec-hero ${phase}`}>
             <span className="exec-mark" aria-hidden>
-              {phase === 'sending' ? (
-                <Spinner size={22} />
+              {phase === 'sending' || waiting ? (
+                <OrderPulse />
               ) : (
-                <Icon name={result?.uncertain || (!filled && !working) ? 'alert' : 'check'} size={24} />
+                <Icon name={result?.uncertain || !filled ? 'alert' : 'check'} size={24} />
               )}
             </span>
             <div>
@@ -1445,9 +1471,11 @@ function RouteSheet({
                     ? `Bought ${fmtShares(filled)} ${outcome}`
                     : result?.uncertain
                       ? 'Order outcome unconfirmed'
-                      : working
-                        ? 'Order sent'
-                        : 'Nothing filled'}
+                      : waiting
+                        ? 'Waiting for fill…'
+                        : working
+                          ? 'Order sent'
+                          : 'Nothing filled'}
               </div>
               <div className="small muted">
                 {phase === 'sending'
@@ -1457,7 +1485,9 @@ function RouteSheet({
                   : result?.uncertain
                     ? 'An order may still be live. Check your orders before buying again.'
                     : working
-                      ? 'Some fills are still confirming on-chain.'
+                      ? waiting
+                        ? 'Checking venue fills…'
+                        : 'Check Orders for the latest fill status.'
                       : filled
                         ? 'Shares show up in your position as they settle.'
                         : 'Check the venue results below.'}
@@ -1465,27 +1495,29 @@ function RouteSheet({
             </div>
           </div>
           <div className="exec-legs">
-            {(
-              result?.legs ?? reviewLegs.map((l) => ({ venue: l.venue, key: l.key, size: l.shares, status: 'sending' as const }))
-            ).map((l, i) => (
-              <div key={`${l.key}-${i}`} className={`exec-leg ${l.status}`}>
-                <span className="exec-leg-dot" aria-hidden>
-                  {l.status === 'sending' ? <Spinner size={12} /> : null}
-                </span>
-                <span className="num" style={{ flex: 1 }}>
-                  {'filled' in l && l.filled !== undefined ? `${fmtShares(l.filled)} of ${fmtShares(l.size)}` : fmtShares(l.size)}{' '}
-                  shares
-                  <span className="muted small"> · {venueName(l.venue)}</span>
-                  {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
-                  {'errorCode' in l && l.errorCode === 'FEE_SETTLEMENT_REQUIRED' && (
-                    <button className="link-btn small" onClick={() => navigate('/predict/fees')}>
-                      {STAGING_BUILD ? 'View automatic fee settlement' : 'Settle fees to buy here'}
-                    </button>
-                  )}
-                </span>
-                <span className="small">{l.status === 'sending' ? '' : LEG_LABEL[l.status]}</span>
-              </div>
-            ))}
+            {(tracked ?? reviewLegs.map((l) => ({ venue: l.venue, key: l.key, size: l.shares, status: 'sending' as const }))).map(
+              (l, i) => (
+                <div key={`${l.key}-${i}`} className={`exec-leg ${l.status}`}>
+                  <span className="exec-leg-dot" aria-hidden>
+                    {l.status === 'sending' ? <Spinner size={12} /> : null}
+                  </span>
+                  <span className="num" style={{ flex: 1 }}>
+                    {'filled' in l && l.filled !== undefined
+                      ? `${fmtShares(l.filled)} of ${fmtShares(l.size)}`
+                      : fmtShares(l.size)}{' '}
+                    shares
+                    <span className="muted small"> · {venueName(l.venue)}</span>
+                    {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
+                    {'errorCode' in l && l.errorCode === 'FEE_SETTLEMENT_REQUIRED' && (
+                      <button className="link-btn small" onClick={() => navigate('/predict/fees')}>
+                        {STAGING_BUILD ? 'View automatic fee settlement' : 'Settle fees to buy here'}
+                      </button>
+                    )}
+                  </span>
+                  <span className="small">{l.status === 'sending' ? '' : LEG_LABEL[l.status]}</span>
+                </div>
+              ),
+            )}
           </div>
           {result?.legs.some(needsPolymarketReconnect) && (
             <ReconnectPolymarket
@@ -1629,15 +1661,7 @@ function RouteSheet({
             Refresh route
           </Button>
         ) : (
-          <Button
-            variant="dark"
-            className={`trade-cta ${toneOf(market, outcome)}`}
-            onClick={submit}
-            disabled={preparing || (single && (quoted.quoting || !quoted.quotes[0]))}
-            data-testid="place-order"
-          >
-            Confirm buy
-          </Button>
+          <SlideOrder action="buy" onSubmit={submit} disabled={preparing || (single && (quoted.quoting || !quoted.quotes[0]))} />
         )}
       </div>
     </Sheet>
@@ -1648,7 +1672,6 @@ function RouteSheet({
 function RoutedSellSheet({
   accountId,
   market,
-  tone,
   outcome,
   orders,
   setupVenues,
@@ -1659,7 +1682,6 @@ function RoutedSellSheet({
 }: {
   accountId: string;
   market: MarketDetail;
-  tone: 'yes' | 'no';
   outcome: string;
   orders: SimpleOrder[];
   setupVenues: Venue[];
@@ -1684,6 +1706,7 @@ function RoutedSellSheet({
   const [expired, setExpired] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [result, setResult] = useState<RouteExecution>();
+  const { legs: tracked, waiting } = useOrderFills(accountId, result?.legs);
   const [blocked, setBlocked] = useState<PredictionOrderError>();
   const [error, setError] = useState<string>();
 
@@ -1723,7 +1746,6 @@ function RoutedSellSheet({
       <OrderSheet
         accountId={accountId}
         market={market}
-        tone={tone}
         orders={frozen}
         kind="market"
         outcome={outcome}
@@ -1806,20 +1828,20 @@ function RoutedSellSheet({
   };
 
   if (phase !== 'review' && (result || phase === 'sending')) {
-    const filled = result?.filled ?? 0;
-    const working = result?.legs.some((l) => l.status === 'working');
+    const filled = Math.max(result?.filled ?? 0, tracked?.reduce((sum, l) => sum + (l.filled ?? 0), 0) ?? 0);
+    const working = tracked?.some((l) => l.status === 'working');
     return (
       <Sheet
         title={phase === 'sending' ? 'Submitting sell' : 'Sell results'}
         onClose={phase === 'sending' ? () => undefined : finish}
       >
         <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
-          <div className={`exec-hero ${phase}`}>
+          <div role="status" className={`exec-hero ${phase}`}>
             <span className="exec-mark" aria-hidden>
-              {phase === 'sending' ? (
-                <Spinner size={22} />
+              {phase === 'sending' || waiting ? (
+                <OrderPulse />
               ) : (
-                <Icon name={result?.uncertain || (!filled && !working) ? 'alert' : 'check'} size={24} />
+                <Icon name={result?.uncertain || !filled ? 'alert' : 'check'} size={24} />
               )}
             </span>
             <div>
@@ -1830,36 +1852,42 @@ function RoutedSellSheet({
                     ? `Sold ${fmtShares(filled)} ${outcome}`
                     : result?.uncertain
                       ? 'Order outcome unconfirmed'
-                      : working
-                        ? 'Sell sent'
-                        : 'Nothing filled'}
+                      : waiting
+                        ? 'Waiting for fill…'
+                        : working
+                          ? 'Sell sent'
+                          : 'Nothing filled'}
               </div>
               <div className="small muted">
                 {phase === 'sending'
                   ? reviewLegs.length > 1
                     ? `Submitting ${reviewLegs.length} venue sell orders, best bids first`
                     : 'Signing and sending'
-                  : 'Check the venue results below.'}
+                  : working
+                    ? 'Check Orders for the latest fill status.'
+                    : 'Check the venue results below.'}
               </div>
             </div>
           </div>
           <div className="exec-legs">
-            {(
-              result?.legs ?? reviewLegs.map((l) => ({ venue: l.venue, key: l.key, size: l.shares, status: 'sending' as const }))
-            ).map((l, i) => (
-              <div key={`${l.key}-${i}`} className={`exec-leg ${l.status}`}>
-                <span className="exec-leg-dot" aria-hidden>
-                  {l.status === 'sending' ? <Spinner size={12} /> : null}
-                </span>
-                <span className="num" style={{ flex: 1 }}>
-                  {'filled' in l && l.filled !== undefined ? `${fmtShares(l.filled)} of ${fmtShares(l.size)}` : fmtShares(l.size)}{' '}
-                  shares
-                  <span className="muted small"> · {venueName(l.venue)}</span>
-                  {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
-                </span>
-                <span className="small">{l.status === 'sending' ? '' : LEG_LABEL[l.status]}</span>
-              </div>
-            ))}
+            {(tracked ?? reviewLegs.map((l) => ({ venue: l.venue, key: l.key, size: l.shares, status: 'sending' as const }))).map(
+              (l, i) => (
+                <div key={`${l.key}-${i}`} className={`exec-leg ${l.status}`}>
+                  <span className="exec-leg-dot" aria-hidden>
+                    {l.status === 'sending' ? <Spinner size={12} /> : null}
+                  </span>
+                  <span className="num" style={{ flex: 1 }}>
+                    {'filled' in l && l.filled !== undefined
+                      ? `${fmtShares(l.filled)} of ${fmtShares(l.size)}`
+                      : fmtShares(l.size)}{' '}
+                    shares
+                    <span className="muted small"> · {venueName(l.venue)}</span>
+                    {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
+                  </span>
+                  <span className="small">{l.status === 'sending' ? '' : LEG_LABEL[l.status]}</span>
+                </div>
+              ),
+            )}
           </div>
           {phase === 'done' && (
             <div className="row" style={{ gap: 8 }}>
@@ -1930,15 +1958,7 @@ function RoutedSellSheet({
             Refresh sell route
           </Button>
         ) : (
-          <Button
-            variant="dark"
-            className={`trade-cta ${tone}`}
-            onClick={submit}
-            disabled={preparing || !prepared}
-            data-testid="place-order"
-          >
-            Confirm sell
-          </Button>
+          <SlideOrder action="sell" onSubmit={submit} disabled={preparing || !prepared} />
         )}
       </div>
     </Sheet>
@@ -2092,7 +2112,6 @@ function useOrderQuotes(accountId: string, orders: SimpleOrder[], enabled = true
 function OrderSheet({
   accountId,
   market,
-  tone,
   orders,
   kind,
   outcome,
@@ -2104,7 +2123,6 @@ function OrderSheet({
 }: {
   accountId: string;
   market: MarketDetail;
-  tone: 'yes' | 'no';
   orders: SimpleOrder[];
   kind: OrderKind;
   outcome: string;
@@ -2120,8 +2138,9 @@ function OrderSheet({
   const [error, setError] = useState<string>();
   const [note, setNote] = useState<string>();
   const [blocked, setBlocked] = useState<PredictionOrderError>();
-  type OrderSummary = { venue: Venue; status: string; filled?: number };
-  const [done, setDone] = useState<OrderSummary[]>();
+  type OrderSummary = { venue: Venue; status: string; filled?: number; size: number; orderId?: string };
+  const [submitted, setDone] = useState<OrderSummary[]>();
+  const { legs: done, waiting } = useOrderFills(accountId, submitted);
   const [placed, setPlaced] = useState<OrderSummary[]>([]);
   const [priorOrders, setPriorOrders] = useState<OrderSummary[]>([]);
   const [outcomeUnknown, setOutcomeUnknown] = useState(false);
@@ -2135,30 +2154,49 @@ function OrderSheet({
   const feeBlock = blocked ?? (isFeeBlock(quoteError) ? quoteError : undefined);
   const ready = !quoted.quoting && !quoteError && frozen.every((_, i) => i < placed.length || quoted.quotes[i]);
 
-  if (done) {
+  if (busy)
     return (
-      <Sheet title="Predictions" onClose={onClose}>
+      <Sheet title="Submitting order" onClose={() => undefined}>
+        <div className="order-wait" role="status">
+          <OrderPulse />
+          <strong>Submitting {side} order…</strong>
+          <span className="small muted">Waiting for the venue to respond</span>
+        </div>
+      </Sheet>
+    );
+  if (done) {
+    const filled = done.reduce((s, d) => s + (d.filled ?? 0), 0);
+    return (
+      <Sheet title="Predictions" onClose={onDone}>
         <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
           <div className="exec-hero done">
             <span className="exec-mark" aria-hidden>
-              <Icon name="check" size={24} />
+              {waiting ? <OrderPulse /> : <Icon name={kind === 'limit' || filled > 0 ? 'check' : 'alert'} size={24} />}
             </span>
             <div>
               <div className="exec-title">
                 {kind === 'limit'
                   ? 'Order placed'
-                  : `${side === 'buy' ? 'Bought' : 'Sold'} ${fmtShares(done.reduce((s, d) => s + (d.filled ?? 0), 0) || size)} ${outcome}`}
+                  : filled > 0
+                    ? `${side === 'buy' ? 'Bought' : 'Sold'} ${fmtShares(filled)} ${outcome}`
+                    : waiting
+                      ? 'Waiting for fill…'
+                      : 'No fill confirmed'}
               </div>
               <div className="small muted">Status: {done.map((d) => d.status).join(', ')}</div>
             </div>
           </div>
-          <Button onClick={() => navigate('/predict', { tab: 'orders' })}>View orders</Button>
+          <Button onClick={onDone}>Done</Button>
+          <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders' })}>
+            View orders
+          </Button>
         </div>
       </Sheet>
     );
   }
 
   const confirm = async () => {
+    if (!ready || busy || outcomeUnknown || reviewAgain || feeBlock || reconnectRequired) return;
     setBusy(true);
     setError(undefined);
     setNote(undefined);
@@ -2178,12 +2216,17 @@ function OrderSheet({
           return;
         }
         const filled = r.result.filledSize ? Number(r.result.filledSize) : undefined;
-        results.push({ venue: o.venue, status: r.result.status, filled });
+        results.push({
+          venue: o.venue,
+          status: kind === 'market' && r.result.final === false ? 'working' : r.result.status,
+          filled,
+          size: o.size,
+          orderId: kind === 'market' ? r.result.orderId : undefined,
+        });
         if (filled) applied.push({ key: o.key, outcome: o.outcome, shares: filled, side: o.side });
       }
       setDone(results);
       applyTrade(accountId, applied);
-      onDone();
     } catch (e) {
       const msg = (e as Error).message;
       if (isFeeBlock(e) && !results.length) {
@@ -2327,16 +2370,7 @@ function OrderSheet({
               Try again
             </Button>
           ) : (
-            <Button
-              variant="dark"
-              className={`trade-cta ${tone}`}
-              loading={busy}
-              disabled={!ready}
-              data-testid="place-order"
-              onClick={confirm}
-            >
-              Confirm {verb.toLowerCase()}
-            </Button>
+            <SlideOrder action={side} onSubmit={confirm} disabled={!ready} />
           ))}
       </div>
     </Sheet>

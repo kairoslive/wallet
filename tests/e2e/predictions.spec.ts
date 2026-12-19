@@ -32,6 +32,7 @@ test('browses markets, opens one, and sets up trading', async ({ openWallet }) =
     await page.getByTestId('outcome-list').locator('.list-item').first().click();
   }
   await expect(page.getByTestId('market-title')).not.toBeEmpty({ timeout: 30_000 });
+  await page.locator('.ticket-outcomes button').first().click();
   await expect(page.getByText('Set up prediction trading first.')).toBeVisible({ timeout: 30_000 });
   await page.waitForTimeout(1500);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/predict-market.png` });
@@ -147,6 +148,7 @@ test('browses Predict.fun markets with their live book', async ({ openWallet }) 
   await expect(page.locator('.live-dot.live').first()).toBeVisible({ timeout: 30_000 });
   await page.waitForTimeout(1500);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/predictfun-market.png` });
+  await page.locator('.ticket-outcomes button').first().click();
   // Until the node serves the multi-venue API, Predict.fun markets are read-only.
   await expect(page.getByText(/doesn't trade this market yet|Add USDT on BNB Chain/)).toBeVisible({ timeout: 30_000 });
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/predictfun-trade.png`, fullPage: true });

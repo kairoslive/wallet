@@ -367,7 +367,7 @@ test('shows positions and orders with market details, value and P&L', async ({ o
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/sell-from-position.png` });
 
   // The market page shows what's held up top, and its Sell fills in the whole position.
-  await page.getByRole('tab', { name: 'Buy' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   const held = page.getByTestId('your-position');
   await expect(held).toContainText('7.04 shares');
   await expect(held).toContainText('Avg');
@@ -436,9 +436,10 @@ test('trades Predict.fun from the same wallet on a multi-venue node', async ({ o
     await card.getByTestId('sell-position').click();
     await expect(page.getByTestId('market-title')).not.toBeEmpty({ timeout: 30_000 });
     expect(decodeURIComponent(page.url())).toContain(`id=predictfun:${PF_MARKET}`);
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
     const held = page.getByTestId('your-position');
     await expect(held).toContainText('7.04 shares');
-    await page.getByRole('tab', { name: 'Buy' }).click();
+    await held.getByRole('button', { name: 'Buy more' }).first().click();
     await page.getByLabel('Order type').selectOption('limit');
     await page.getByLabel('Limit price (¢)').fill('5');
     await page.locator('#trade-amount').fill('1');
@@ -525,6 +526,7 @@ test('trades Hyperliquid outcome markets from the wallet’s own Hyperliquid acc
     await expect(page.getByTestId('market-title')).not.toBeEmpty({ timeout: 30_000 });
     // Markets read the same on every venue: no venue badge, the venue shows where money and orders are.
     expect(decodeURIComponent(page.url())).toMatch(/id=hyperliquid:/);
+    await page.locator('.ticket-outcomes button').first().click();
     await expect(page.getByText('Deposit USDC to your Hyperliquid account (at least 5 USDC).')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add funds' })).toBeVisible();
     const marketUrl = page.url();
@@ -533,6 +535,7 @@ test('trades Hyperliquid outcome markets from the wallet’s own Hyperliquid acc
     hlStatus = { ready: false, next: 'setup', balance: '25', venueDetail: { chainId: '0xa4b1', network: 'Mainnet' } };
     await page.goto(marketUrl);
     await page.reload();
+    await page.locator('.ticket-outcomes button').first().click();
     await page.getByLabel('Order type').selectOption('limit');
     await expect(page.getByLabel('Time in force').locator('option')).toHaveText(['Cancelled', 'Fill now, cancel the rest']);
     await page.getByLabel('Limit price (¢)').fill('5');

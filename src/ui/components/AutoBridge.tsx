@@ -1,3 +1,4 @@
+import { SlideOrder } from './SlideOrder';
 import { MarketVenues } from './ContractVenues';
 import { fundedTicket, ticketCents } from '../../core/predictions/fundedTicket';
 import { allInPrice, type RouteVenue } from '../../core/predictions/router';
@@ -370,25 +371,25 @@ function BridgeSheet({
         {recover && (
           <div className="notice">Check the original route before retrying. Only unsigned or finished routes can be cleared.</div>
         )}
-        {!recover && (view || !initial.recoveryOnly) && (!prepared || view?.review) && (
-          <Button
-            block
-            loading={busy}
-            disabled={
-              (!!verifyAddress && !addressReviewed) ||
-              (!view && (!size || !maxPrice || !bps || !donors.some((d) => caps[d.chain])))
-            }
-            onClick={() => void run(!view ? 'quote' : !prepared ? 'prepare' : 'confirm')}
-          >
-            {!view
-              ? 'Preview route'
-              : !prepared
-                ? 'Prepare for review'
-                : transaction
-                  ? 'Confirm wallet transactions'
-                  : 'Confirm ready orders'}
-          </Button>
-        )}
+        {!recover &&
+          (view || !initial.recoveryOnly) &&
+          (!prepared || view?.review) &&
+          (prepared ? (
+            <SlideOrder
+              action={transaction ? 'confirm transactions' : 'confirm orders'}
+              disabled={busy || (!!verifyAddress && !addressReviewed)}
+              onSubmit={() => run('confirm')}
+            />
+          ) : (
+            <Button
+              block
+              loading={busy}
+              disabled={!view && (!size || !maxPrice || !bps || !donors.some((d) => caps[d.chain]))}
+              onClick={() => void run(!view ? 'quote' : 'prepare')}
+            >
+              {!view ? 'Preview route' : 'Prepare for review'}
+            </Button>
+          ))}
         {(recover || prepared) && (
           <Button block variant="secondary" disabled={busy} onClick={() => void run('resume')}>
             Check status

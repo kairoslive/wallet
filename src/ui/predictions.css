@@ -494,3 +494,194 @@
 .discovery-feed {
   padding-top: 12px;
 }
+
+/* Chart, ticket and order review */
+.prediction-detail .prediction-analysis .price-chart {
+  height: clamp(166px, 33vh, 360px);
+}
+.market-screen .ticket-outcomes .outcome-btn {
+  height: 52px;
+  font-size: 16px;
+  background: color-mix(in srgb, var(--choice) 11%, var(--bg));
+  border-color: color-mix(in srgb, var(--choice) 38%, var(--bg));
+  color: var(--ink);
+}
+.market-screen .ticket-outcomes .outcome-btn:hover {
+  background: color-mix(in srgb, var(--choice) 20%, var(--bg));
+}
+.ticket-tools summary {
+  cursor: pointer;
+  padding-block: 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.held-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.held-contract + .held-contract {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.ticket-step .trade {
+  gap: 15px;
+}
+.ticket-contract {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 550;
+}
+.ticket-contract .outcome-pill {
+  max-width: 75%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ticket-step .amount-input {
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.ticket-step .amount-prefix,
+.ticket-step .amount-input input {
+  font-size: 36px;
+  letter-spacing: -0.04em;
+  font-weight: 500;
+}
+.ticket-step .quick-amounts button {
+  height: 34px;
+}
+.ticket-step .trade-cta {
+  min-height: 46px;
+}
+.order-slide {
+  --rail: 54px;
+  width: 100%;
+  height: var(--rail);
+  flex: none;
+  position: relative;
+  border: none;
+  border-radius: 100px;
+  background: var(--surface-2);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  user-select: none;
+  touch-action: pan-y;
+  overflow: hidden;
+  cursor: grab;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 550;
+}
+.order-slide:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.order-slide:focus-visible {
+  outline: 2px solid var(--brand-hi);
+  outline-offset: 2px;
+}
+.order-slide.dragging {
+  cursor: grabbing;
+}
+.slide-path {
+  position: absolute;
+  inset: 0 var(--rail) 0 0;
+  pointer-events: none;
+}
+.slide-thumb {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: calc(var(--rail) - 10px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  color: var(--bg);
+  background: var(--ink);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 10px #0005;
+}
+.slide-thumb:before {
+  content: '';
+  position: absolute;
+  right: 50%;
+  height: var(--rail);
+  width: 100vw;
+  z-index: -1;
+  background: var(--brand);
+  opacity: 0.26;
+}
+.slide-caption {
+  display: inline-block;
+  padding-left: 24px;
+  pointer-events: none;
+}
+.order-wait,
+.exec-hero.sending {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  min-height: 175px;
+  gap: 10px;
+}
+.order-pulse {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  vertical-align: middle;
+}
+.order-pulse i {
+  display: block;
+  height: 22px;
+  width: 3px;
+  background: var(--brand-hi);
+  border-radius: 4px;
+  transform: scaleY(0.4);
+}
+.order-pulse i:nth-child(odd) {
+  height: 15px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ticket-step .trade {
+    animation: ticket-in 0.23s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .order-slide:not(.dragging) .slide-path {
+    transition: transform 0.38s cubic-bezier(0.18, 0.94, 0.28, 1.14);
+  }
+  .order-slide:not(.dragging) .slide-caption {
+    transition: opacity 0.2s;
+  }
+  .slide-thumb {
+    transition: scale 0.15s;
+  }
+  .dragging .slide-thumb {
+    scale: 1.06;
+  }
+  .order-pulse i {
+    animation: order-wave 0.92s ease-in-out infinite;
+  }
+}
+@keyframes order-wave {
+  0%,
+  80%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.5;
+  }
+  40% {
+    transform: scaleY(1.2);
+    opacity: 1;
+  }
+}
+@keyframes ticket-in {
+  from {
+    opacity: 0;
+    translate: 12px 0;
+  }
+}

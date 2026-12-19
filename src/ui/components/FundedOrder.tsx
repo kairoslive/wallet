@@ -1,3 +1,4 @@
+import { SlideOrder } from './SlideOrder';
 import { MarketVenues } from './ContractVenues';
 import { useRef, useState } from 'react';
 import type { TradePlan } from '@kairos.trade/sdk';
@@ -235,14 +236,18 @@ function FundedOrderSheet({
         )}
         {blocked && <FeeBlockedNotice accountId={accountId} error={blocked} onSettled={() => void run(true)} />}
         <ErrorNote error={error} />
-        <Button
-          block
-          loading={busy}
-          disabled={!!blocked || (!plan && (!price || !shares || !budget))}
-          onClick={finished ? onClose : () => void run()}
-        >
-          {finished ? 'Done' : attempted ? 'Check status' : plan ? 'Confirm funded buy' : 'Review funded buy'}
-        </Button>
+        {plan && !finished && !attempted ? (
+          <SlideOrder action="confirm funded buy" disabled={busy || !!blocked} onSubmit={() => run()} />
+        ) : (
+          <Button
+            block
+            loading={busy}
+            disabled={!!blocked || (!plan && (!price || !shares || !budget))}
+            onClick={finished ? onClose : () => void run()}
+          >
+            {finished ? 'Done' : attempted ? 'Check status' : 'Review funded buy'}
+          </Button>
+        )}
         {plan && (!attempted || (checked && plan.status === 'needs_signatures')) && (
           <Button
             block
