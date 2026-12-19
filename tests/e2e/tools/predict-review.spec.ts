@@ -34,7 +34,7 @@ test('prediction screens', async ({ context, extensionId }) => {
   const market = process.env.REVIEW_MARKET ?? '6296764';
   await open(`/predict/market?id=${market}`);
   await expect(page.getByTestId('market-title')).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator('.live-dot.live')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('open-orderbook')).toBeVisible();
   await page.waitForTimeout(1500);
   await shot('market');
 

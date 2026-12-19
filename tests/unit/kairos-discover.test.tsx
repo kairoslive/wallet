@@ -16,6 +16,7 @@ const { api } = vi.hoisted(() => ({
     predictionMarket: vi.fn(),
     predictionStatus: vi.fn(),
     predictionPriceHistory: vi.fn(),
+    predictionCandles: vi.fn(async () => []),
     predictionLink: vi.fn(async () => null),
     predictionHoldings: vi.fn(async () => ({})),
     predictionPositions: vi.fn(async () => ({ positions: [], history: [], totals: { value: 0, cost: 0, pnl: 0 } })),

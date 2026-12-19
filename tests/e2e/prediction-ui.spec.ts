@@ -27,6 +27,7 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
             ]
           : [{ title, marketId: String(i), price: [0.63, 0.72, 0.84, 0.32, 0.15, undefined][i] }],
     }));
+    let positionsReads = 0;
     const samples = Array.from({ length: 48 }, (_, i) => ({
       t: Date.now() - (48 - i) * 3600000,
       price: 0.48 + i * 0.003 + Math.sin(i) * 0.018 + Math.cos(i / 3) * 0.035,
@@ -40,7 +41,11 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
             accounts: [{ id: 'sample', name: 'Account', evmAddress: '0x1234567890123456' }],
             settings: {
               networks: [],
-              apis: { kairosEnabled: true, kairosDataUrl: 'https://data.example.org', kairosExecutionUrl: 'https://example.org' },
+              apis: {
+                kairosEnabled: true,
+                kairosDataUrl: 'https://data.example.org',
+                kairosExecutionUrl: 'https://execution.kairos.trade',
+              },
             },
           };
         case 'predictionStatus':
@@ -103,10 +108,31 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
           return {
             description: 'This market resolves to Yes if Bitcoin reaches $100,000 by the end of the trading day on Friday.',
           };
+        case 'predictionComboMarkets':
+          return { markets: [] };
+        case 'predictionCombos':
+          return [];
         case 'predictionFees':
           return { venues: [] };
         case 'predictionPositions':
+          if (++positionsReads === 1)
+            return {
+              positions: [],
+              history: [
+                {
+                  key: 'past',
+                  title: 'Past market',
+                  state: 'closed',
+                  venue: 'polymarket',
+                  outcome: 'Yes',
+                  shares: 0,
+                  realizedPnl: 1,
+                },
+              ],
+              totals: { value: 0, cost: 0, pnl: 0, realized: 1 },
+            };
           return {
+            ...(positionsReads === 2 ? { historyUnavailable: true } : {}),
             positions: [
               {
                 key: 'p',
@@ -123,8 +149,22 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
                 pnlPct: 0.26,
               },
             ],
-            history: [],
-            totals: { value: 6.3, cost: 5, pnl: 1.3, pnlPct: 0.26 },
+            history:
+              positionsReads === 2
+                ? []
+                : [
+                    {
+                      key: 'past',
+                      title: 'Will the Fed cut rates in June?',
+                      state: 'closed',
+                      venue: 'polymarket',
+                      outcome: 'Yes',
+                      shares: 0,
+                      avgPrice: 0.35,
+                      realizedPnl: -1,
+                    },
+                  ],
+            totals: { value: 6.3, cost: 5, pnl: 1.3, pnlPct: 0.26, realized: -1 },
           };
         case 'predictionOrders':
           return [
@@ -168,10 +208,11 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   const checkLayout = async (name: string) => {
     await page.evaluate(async () => {
       await document.fonts.ready;
+      // Entrances settle before a capture; looping ones (the slide's hint, the order pulse) never do.
       await Promise.all(
         document
           .getAnimations()
-          .filter((a) => a instanceof CSSAnimation && ['ticket-in', 'rise'].includes(a.animationName))
+          .filter((a) => a instanceof CSSAnimation && a.effect?.getComputedTiming().iterations !== Infinity)
           .map((a) => a.finished.catch(() => {})),
       );
     });
@@ -182,13 +223,38 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
     ).toBe(true);
     if (process.env.SHOTS_DIR) await page.screenshot({ path: process.env.SHOTS_DIR + '/' + name + '.png' });
   };
+  const direct = await context.newPage();
+  await direct.goto(page.url().replace(/#.*/, '#/predict/market?id=0'));
+  await direct.getByRole('button', { name: 'Close market' }).click();
+  await expect(direct.getByRole('tab', { name: 'Markets', selected: true })).toBeVisible();
+  await direct.getByRole('button', { name: 'More trading options' }).click();
+  await direct.getByRole('button', { name: 'Back to wallet' }).click();
+  await expect(direct).toHaveURL(/#\/$/);
+  await direct.close();
   const list = page.getByTestId('market-list');
   await expect(list.getByRole('button')).toHaveCount(6);
   await expect(list.getByRole('button', { name: /Fed/ })).toContainText('No change');
   await expect(page.getByTestId('prediction-balance')).toContainText('$125.00');
   await expect(list.getByRole('button', { name: /Bitcoin/ })).toContainText('3 venues');
   await expect(list.getByRole('button', { name: /Fed/ })).toContainText('Leader · 2 venues');
+  await expect(page.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0);
   await checkLayout('predictions');
+  const more = page.getByRole('button', { name: 'More trading options' });
+  await more.click();
+  await expect(page.getByTestId('fees-open')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Back to wallet' })).toBeVisible();
+  await checkLayout('trading-menu');
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await more.click();
+  await page.getByRole('button', { name: 'Trade activity' }).click();
+  await expect(page.getByRole('dialog', { name: 'Trade activity' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Combos', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Build combo' })).toBeVisible();
+  await page.getByRole('tab', { name: 'My combos' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('button', { name: 'Discover', exact: true }).click();
   await expect(page.getByRole('button', { name: '24h+', pressed: true })).toBeVisible();
   await expect(page.getByRole('combobox')).toHaveCount(0);
@@ -240,14 +306,36 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   await expect(page.getByTestId('prediction-balance')).toBeVisible();
   await page.getByRole('button', { name: /venue balances/ }).click();
   await expect(page.getByTestId('venue-balance-hyperliquid')).toContainText('Add funds');
+  await page.getByTestId('venue-balance-hyperliquid').click();
+  await page.getByRole('button', { name: 'Review unified account setup' }).click();
+  await expect(page.getByText(/exposed to losses/)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('Escape');
   await page.getByRole('tab', { name: 'Positions' }).click();
+  await expect(page.getByTestId('prediction-balance')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add funds' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'More trading options' })).toHaveCount(0);
+  await expect(page.getByText('Recent fills can take a moment to appear.')).toBeVisible();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(page.getByTestId('positions-summary')).toContainText('+$1.30');
-  await expect(page.locator('.position-card')).toContainText('3 venues');
+  await expect(page.getByTestId('closed-list')).toContainText('Past market');
+  await expect(page.getByText(/Closed positions may be out of date/)).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.getByTestId('closed-list')).toContainText('Will the Fed cut rates in June?');
+  await expect(page.getByText(/Closed positions may be out of date/)).toHaveCount(0);
+  await expect(page.getByTestId('position-list')).toContainText('3 venues');
+  await expect(page.locator('.position-card .venue-tag')).toHaveCount(0);
+  await expect(page.getByTestId('closed-list').locator('.closed')).toHaveCSS('opacity', '0.82');
+  await expect(page.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0);
   await checkLayout('prediction-positions');
   await page.getByRole('tab', { name: 'Orders' }).click();
   await expect(page.getByTestId('order-list')).toContainText('2 of 10 filled');
   await expect(page.getByTestId('order-list')).toContainText('3 venues');
   await checkLayout('prediction-orders');
+  await more.click();
+  await page.getByTestId('fees-open').click();
+  await expect(page.getByText('Trading fees', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('tab', { name: 'Markets' }).click();
   await page.getByLabel('All categories').selectOption('crypto');
   await expect(list.getByRole('button')).toHaveCount(2);
@@ -261,12 +349,15 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   await expect(chart).toBeVisible();
   await expect(page.getByRole('img', { name: 'Price history' })).toBeVisible();
   await expect(page.locator('.market-head')).toContainText('3 venues');
+  await expect(page.getByTestId('chart-mode')).toHaveAttribute('aria-pressed', 'true');
+  await expect(chart.locator('svg rect').first()).toBeVisible();
   await checkLayout('prediction-market');
   await page.getByRole('button', { name: /^No 37¢/ }).click();
   await expect(page.locator('.ticket-contract')).toContainText('No');
   await expect(chart).toHaveCount(0);
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page.locator('.price-big')).toContainText('37%');
+  await page.getByRole('button', { name: 'Show line' }).click();
   await chart.press('Home');
   await expect(chart).toHaveAttribute('aria-valuetext', /49%/);
   await page.getByTestId('open-orderbook').click();
@@ -283,24 +374,79 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   await page.getByTestId('chart-mode').click();
   await expect(chart).toBeVisible();
   await page.getByRole('button', { name: /^Yes 63¢/ }).click();
-  await expect(page.getByLabel('Amount', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Amount', { exact: true })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Buy Yes' })).toBeVisible();
+  // The slide is docked from the start, and stays shut until there is an order to sign.
+  const dockedSlide = page.getByTestId('place-order');
+  await expect(dockedSlide).toBeInViewport({ ratio: 1 });
+  await expect(dockedSlide).toBeDisabled();
+  await expect(page.getByTestId('review-order')).toHaveCount(0);
   await checkLayout('ticket-amount');
-  await page.getByLabel('Order type').selectOption('limit');
   await page.getByLabel('Amount', { exact: true }).fill('5');
+  // No live book in this fixture: the dock says why there's nothing to slide yet.
+  await expect(page.locator('.ticket-dock')).toContainText('Getting live prices');
+  await expect(dockedSlide).toBeDisabled();
+  await checkLayout('ticket-market');
+  await page.getByLabel('Order type').selectOption('limit');
   await page.getByLabel('Limit price (¢)').fill('50');
-  await expect(page.getByTestId('trade-summary')).toContainText('10 shares');
-  await page.getByTestId('review-order').scrollIntoViewIfNeeded();
+  await expect(page.getByTestId('trade-summary')).toContainText('Buy 10 Yes');
+  // Typing prices the order and shows its terms in place; it never submits one.
+  await expect(page.getByTestId('estimated-fee')).toContainText('None on this order');
+  await expect(dockedSlide).toBeEnabled();
+  await expect(dockedSlide).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.ticket-dock')).toContainText('Buy 10 Yes at 50¢');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveAttribute('data-submits');
   await checkLayout('prediction-limit');
+  // A changed order shuts the slide at once, until it's priced again.
+  await page.getByLabel('Limit price (¢)').fill('40');
+  await expect(dockedSlide).toBeDisabled();
+  await expect(page.locator('.ticket-dock')).toContainText('Buy 12.5 Yes at 40¢');
+  await expect(dockedSlide).toBeEnabled();
+  await expect(page.getByTestId('order-terms')).toContainText('Pays $12.50 if Yes wins · No Kairos fees');
+  // The side panel is the narrow and the wide end of the ticket: the slide stays docked at both.
+  const ticket = await context.newPage();
+  await ticket.goto(page.url().replace('popup.html', 'sidepanel.html').replace(/#.*/, '#/predict/market?id=0'));
+  for (const width of [320, 520]) {
+    await ticket.setViewportSize({ width, height: 640 });
+    if (width === 320) {
+      await ticket.evaluate(() => document.fonts.ready);
+      if (process.env.SHOTS_DIR) await ticket.screenshot({ path: process.env.SHOTS_DIR + '/market-320.png' });
+      await ticket.getByRole('button', { name: /^Yes 63¢/ }).click();
+      await ticket.getByLabel('Order type').selectOption('limit');
+      await ticket.getByLabel('Amount', { exact: true }).fill('99.75');
+      await ticket.getByLabel('Limit price (¢)').fill('50');
+    }
+    const slide = ticket.getByTestId('place-order');
+    await expect(slide).toBeEnabled();
+    await expect(slide).toBeInViewport({ ratio: 1 });
+    expect(await ticket.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    expect(await ticket.locator('.screen-body').evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(true);
+    if (process.env.SHOTS_DIR) await ticket.screenshot({ path: process.env.SHOTS_DIR + '/ticket-' + width + '.png' });
+  }
+  await ticket.getByRole('button', { name: 'Details' }).click();
+  await expect(ticket.getByTestId('estimated-fee')).toBeInViewport({ ratio: 1 });
+  if (process.env.SHOTS_DIR) await ticket.screenshot({ path: process.env.SHOTS_DIR + '/ticket-520-terms.png' });
+  await ticket.close();
   await page.getByRole('tab', { name: 'Sell' }).click();
+  await expect(page.getByRole('heading', { name: 'Sell Yes' })).toBeVisible();
   await expect(page.getByLabel('Shares', { exact: true })).toHaveValue('');
+  await expect(dockedSlide).toBeDisabled();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Close market' }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Crypto', selected: true })).toBeVisible();
   await page.setViewportSize({ width: 1100, height: 800 });
   await list.getByRole('button', { name: /Bitcoin/ }).click();
   await expect(chart).toBeVisible();
   await checkLayout('prediction-expanded');
+  await page.getByRole('button', { name: /^Yes 63¢/ }).click();
+  await page.getByLabel('Order type').selectOption('limit');
+  await page.getByLabel('Amount', { exact: true }).fill('5');
+  await page.getByLabel('Limit price (¢)').fill('50');
+  await expect(page.getByTestId('place-order')).toBeEnabled();
+  await checkLayout('ticket-expanded');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.setViewportSize({ width: 360, height: 600 });
   for (const side of ['buy', 'sell']) {
     await page.goto(page.url().replace(/#.*/, '#/predict/market?id=0&held=' + (side === 'sell' ? '1' : '0')));
@@ -311,6 +457,28 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
       await checkLayout('ticket-position');
       await page.getByTestId('sell-held').click();
       await expect(page.locator('.ticket-contract')).toContainText('No');
+      const size = page.getByRole('slider', { name: 'Percentage to sell' });
+      const shares = page.getByLabel('Shares', { exact: true });
+      await expect(size).toHaveValue('100');
+      await size.press('ArrowLeft');
+      await expect(shares).toHaveValue('7.2');
+      await page.getByRole('button', { name: '25%', exact: true }).click();
+      await expect(shares).toHaveValue('2');
+      await size.press('ArrowRight');
+      await expect(shares).toHaveValue('2.4');
+      await shares.fill('4');
+      await expect(size).toHaveValue('50');
+      const bar = (await size.boundingBox())!;
+      await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(bar.x + bar.width * 0.96, bar.y + bar.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await expect(size).toHaveValue('100');
+      await expect(page.locator('.sell-sizing-caption')).toContainText('100% selected');
+      await checkLayout('sell-size');
+      await size.press('Home');
+      await expect(shares).toHaveValue('');
+      await page.getByRole('button', { name: '100%', exact: true }).click();
       await expect(page.getByLabel('Shares', { exact: true })).toHaveValue('8');
     } else {
       await page.getByRole('button', { name: /^Yes 63¢/ }).click();
@@ -318,11 +486,23 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
     }
     await page.getByLabel('Order type').selectOption('limit');
     await page.getByLabel('Limit price (¢)').fill('50');
-    await page.getByTestId('review-order').click();
+    // No review tap and no popup: the order's terms are on the page and the slide is in the dock.
     const slider = page.getByTestId('place-order');
     await expect(slider).toBeEnabled();
-    await slider.scrollIntoViewIfNeeded();
+    await expect(slider).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('.ticket-dock')).toContainText(side === 'sell' ? 'Sell 8 No at 50¢' : 'Buy 10 Yes at 50¢');
     await checkLayout('ticket-review-' + side);
+    const details = page.getByRole('button', { name: 'Details', exact: true });
+    const receipt = page.locator('.order-review');
+    await expect(receipt).toBeHidden();
+    await details.click();
+    await expect(receipt).toBeVisible();
+    await expect(page.getByTestId('estimated-fee')).toBeInViewport();
+    await expect(slider).toBeInViewport({ ratio: 1 });
+    await checkLayout('ticket-terms-' + side);
+    await page.getByRole('button', { name: 'Hide details' }).click();
+    await expect(receipt).toBeHidden();
     await slider.click();
     const rect = (await slider.boundingBox())!;
     const y = rect.y + rect.height / 2;
@@ -330,6 +510,7 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
       await page.mouse.move(rect.x + 25, y);
       await page.mouse.down();
       await page.mouse.move(rect.x + fraction * rect.width, y, { steps: 12 });
+      if (fraction < 0.9 && process.env.SHOTS_DIR) await page.screenshot({ path: process.env.SHOTS_DIR + '/ticket-sliding.png' });
       await page.mouse.up();
     };
     await slide(0.6);
@@ -341,12 +522,18 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
     await expect(page.locator('body')).not.toHaveAttribute('data-submits');
     await slide(0.95);
     await expect(page.locator('.order-wait')).toBeVisible();
+    // An order in flight owns the step: no way back, no order book, no second slide.
+    await expect(page.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('open-orderbook')).toHaveCount(0);
+    await expect(slider).toHaveCount(0);
     await checkLayout('ticket-wait');
     await expect(page.locator('body')).toHaveAttribute('data-submits', '1');
     await page.evaluate(() => {
       window.dispatchEvent(new Event('release-mock-order'));
     });
     await expect(page.getByTestId('order-result')).toContainText('Order placed');
+    await checkLayout('ticket-done');
+    await expect(page.locator('body')).toHaveAttribute('data-submits', '1');
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(chart).toBeVisible();
   }

@@ -24,19 +24,7 @@ const STATE: Record<string, string> = {
   trade_pending: 'Submitting order',
 };
 
-export function TradeActivity({ accountId }: { accountId: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button className="mini-btn" onClick={() => setOpen(true)}>
-        Trade activity
-      </button>
-      {open && <ActivitySheet accountId={accountId} onClose={() => setOpen(false)} />}
-    </>
-  );
-}
-
-function ActivitySheet({ accountId, onClose }: { accountId: string; onClose: () => void }) {
+export function TradeActivitySheet({ accountId, onClose }: { accountId: string; onClose: () => void }) {
   const { data, loading, error } = useQuery(`p/activity/${accountId}`, () => api.predictionActivity(accountId), { ttl: 0 });
   const coverage = useContractLinks(data?.map((item) => ({ marketId: item.market })));
   return (

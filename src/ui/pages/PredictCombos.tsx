@@ -3,6 +3,7 @@ import { useContractLinks } from '../lib/predictQueries';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   comboEnabled,
+  comboBuyLimit,
   legConditionId,
   comboRedeemMarket,
   comboUnits,
@@ -21,7 +22,7 @@ import { navigate, useRoute } from '../lib/router';
 import { useQuery } from '../lib/query';
 import { invalidateAfterTrade, useTradingStatus } from '../lib/predictQueries';
 import { useWallet } from '../lib/store';
-import { venueHold, venueStatus, VenueSheet } from './Predict';
+import { Thumb, venueHold, venueStatus, VenueSheet } from './Predict';
 
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
 const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
@@ -53,8 +54,8 @@ export function PredictCombos() {
         <ComboScreen key={`${execution}|${account?.id ?? ''}`} accountId={account?.evmAddress ? account.id : undefined} />
       ) : (
         <div className="screen-body">
-          <Empty title="Combos are in preview">
-            <p>Use Kairos Staging to build and trade combos.</p>
+          <Empty title="Combos require Kairos">
+            <p>Enable Kairos and choose Production or Staging in provider settings.</p>
             <Button small onClick={() => navigate('/settings/apis')}>
               Open provider settings
             </Button>
@@ -72,8 +73,9 @@ function ComboScreen({ accountId }: { accountId?: string }) {
   const route = useRoute();
   const tab = route.query.get('tab') === 'positions' ? 'positions' : 'build';
   const { data: status, error: statusError, reload } = useTradingStatus(accountId);
+  const { state } = useWallet();
   const positions = useQuery(
-    accountId && tab === 'positions' ? `predict:combos:${accountId}` : undefined,
+    accountId && tab === 'positions' ? `p/combos/${accountId}/${state.settings.apis.kairosExecutionUrl}` : undefined,
     () => api.predictionCombos(accountId!),
     { refreshMs: 15_000 },
   );
@@ -143,14 +145,12 @@ function ComboScreen({ accountId }: { accountId?: string }) {
               <ol className="combo-picks">
                 {picks.map(({ market, outcome }) => (
                   <li key={market.id}>
-                    <span>
-                      <strong className="combo-pick-outcome">{outcome.label}</strong>
-                      <span>
-                        {market.title}
-                        <br />
-                        <ContractVenues count={coverage(comboRef(market)).count} />
-                      </span>
-                    </span>
+                    <ComboLeg
+                      title={market.title}
+                      image={market.image}
+                      outcome={outcome.label}
+                      count={coverage(comboRef(market)).count}
+                    />
                     <button className="icon-btn" aria-label={`Remove ${market.title}`} onClick={() => choose(market, outcome)}>
                       <Icon name="close" size={14} />
                     </button>
@@ -365,6 +365,35 @@ function ComboCatalog({ picks, onChoose }: { picks: Pick[]; onChoose: (market: C
   );
 }
 
+function ComboLeg({
+  title,
+  image,
+  outcome,
+  status,
+  count,
+}: {
+  title: string;
+  image?: string;
+  outcome: string;
+  status?: string;
+  count?: number | null;
+}) {
+  const tone = outcome.toLowerCase();
+  return (
+    <>
+      <Thumb image={image} title={title} />
+      <div className="combo-leg">
+        <strong>{title}</strong>
+        <div className="combo-leg-meta">
+          <span className={'combo-leg-side ' + (tone === 'yes' || tone === 'no' ? tone : '')}>{outcome}</span>
+          <ContractVenues count={count} />
+          {status && <span className={status === 'Won' ? 'pos' : status === 'Lost' ? 'neg' : 'muted'}>{status}</span>}
+        </div>
+      </div>
+    </>
+  );
+}
+
 function ComboHoldings({
   accountId,
   data,
@@ -402,9 +431,12 @@ function ComboHoldings({
     const lost = position.legs.some((leg) => leg.legStatus === 'RESOLVED_LOSS');
     const sellable = positive(position.sharesBalance) && !lost && !position.redeemable && position.legsPending > 0;
     return (
-      <article className="combo-ticket stack" key={position.comboPositionId}>
+      <article className="combo-ticket combo-held stack" key={position.comboPositionId}>
         <div className="combo-ticket-heading">
-          <h2>{position.legs.length}-leg combo</h2>
+          <div>
+            <h2>{position.legs.length}-leg combo</h2>
+            <span className="small muted num">{amount(position.sharesBalance)} shares</span>
+          </div>
           <span className="combo-count">
             {position.redeemable
               ? 'Ready to redeem'
@@ -418,34 +450,36 @@ function ComboHoldings({
         <ul className="combo-picks">
           {position.legs.map((leg) => (
             <li key={leg.legPositionId}>
-              <span>
-                <strong className="combo-pick-outcome">{leg.outcomeLabel ?? leg.outcome ?? 'Outcome'}</strong>
-                <span>{leg.title ?? 'Outcome'}</span>
-                <br />
-                <ContractVenues count={coverage(heldRef(leg)).count} />
-              </span>
-              <span
-                className={`small ${leg.legStatus === 'RESOLVED_WIN' ? 'pos' : leg.legStatus === 'RESOLVED_LOSS' ? 'neg' : 'muted'}`}
-              >
-                {leg.legStatus === 'RESOLVED_WIN' ? 'Won' : leg.legStatus === 'RESOLVED_LOSS' ? 'Lost' : 'Pending'}
-              </span>
+              <ComboLeg
+                title={leg.title || 'Market unavailable'}
+                image={leg.imageUrl}
+                outcome={leg.outcomeLabel || leg.outcome || 'Outcome unavailable'}
+                count={coverage(heldRef(leg)).count}
+                status={
+                  leg.legStatus === 'RESOLVED_WIN'
+                    ? 'Won'
+                    : leg.legStatus === 'RESOLVED_LOSS'
+                      ? 'Lost'
+                      : position.legsPending === position.legs.length
+                        ? undefined
+                        : 'Pending'
+                }
+              />
             </li>
           ))}
         </ul>
-        <div className="kv">
-          <span>Shares</span>
-          <span className="num">{amount(position.sharesBalance)}</span>
-        </div>
-        <div className="kv">
-          <span>{position.redeemable ? 'Payout' : 'Pays if all legs win'}</span>
-          <span className="num">{pusd(lost ? 0 : position.sharesBalance)}</span>
-        </div>
-        {position.totalCostUsdc && (
-          <div className="kv">
-            <span>Cost</span>
-            <span className="num">{pusd(position.totalCostUsdc)}</span>
+        <div className="combo-values">
+          {position.totalCostUsdc && (
+            <div>
+              <span>Cost</span>
+              <strong className="num">{pusd(position.totalCostUsdc)}</strong>
+            </div>
+          )}
+          <div>
+            <span>{position.redeemable || lost ? 'Payout' : 'Pays if all win'}</span>
+            <strong className="num">{pusd(lost ? 0 : position.sharesBalance)}</strong>
           </div>
-        )}
+        </div>
         {sellable && (
           <Button variant="secondary" onClick={() => onSell(position)}>
             Get cash-out quote
@@ -485,6 +519,8 @@ function ComboQuoteSheet({
   const [unknown, setUnknown] = useState(false);
   const [blocked, setBlocked] = useState<PredictionOrderError>();
   const [note, setNote] = useState<string>();
+  const [toleranceBps, setToleranceBps] = useState(0);
+  const maxPrice = buy && quote ? comboBuyLimit(quote, toleranceBps) : undefined;
   const staleRetried = useRef(false);
   const locked = useRef(false);
 
@@ -526,7 +562,7 @@ function ComboQuoteSheet({
     try {
       const fill = await api.predictionComboTrade(
         accountId,
-        buy ? { ...input, side: 'buy', maxPrice: quote.price } : { ...input, side: 'sell', minProceeds: quote.netProceeds! },
+        buy ? { ...input, side: 'buy', maxPrice: maxPrice! } : { ...input, side: 'sell', minProceeds: quote.netProceeds! },
         quote.totalFee ?? quote.kairosFee,
       );
       setResult(fill);
@@ -535,6 +571,14 @@ function ComboQuoteSheet({
       setQuote(undefined);
       if (err instanceof PredictionOrderError && err.code === 'FEE_SETTLEMENT_REQUIRED') {
         setBlocked(err);
+      } else if (
+        buy &&
+        /quote came back worse than your limit, so nothing was traded/i.test(message) &&
+        !/check your combo positions/i.test(message)
+      ) {
+        // The venue explicitly reports no trade. Refresh the unsigned quote only.
+        setNote(`Nothing traded at your ${price(maxPrice!)} limit. Review the fresh quote before buying again.`);
+        refresh();
       } else if (err instanceof PredictionOrderError && err.code === 'FEE_QUOTE_STALE' && !staleRetried.current) {
         // Nothing was placed: quote again once and show the new fee before asking again.
         staleRetried.current = true;
@@ -612,10 +656,26 @@ function ComboQuoteSheet({
                 <span>{buy ? 'Total cost with fees' : 'After all fees'}</span>
                 <span className="num">{pusd(buy ? shown.totalCost : shown.netProceeds)}</span>
               </div>
+              {!result && buy && (
+                <label className="route-slippage small muted">
+                  Allow price increase
+                  <select
+                    className="select"
+                    value={toleranceBps}
+                    disabled={submitting}
+                    onChange={(e) => setToleranceBps(Number(e.target.value))}
+                  >
+                    <option value={0}>None</option>
+                    <option value={50}>0.5%</option>
+                    <option value={100}>1%</option>
+                    <option value={200}>2%</option>
+                  </select>
+                </label>
+              )}
               {!result && (
                 <div className="kv">
                   <span>{buy ? 'Maximum price' : 'Minimum net proceeds'}</span>
-                  <span className="num">{buy ? `${price(shown.price)} / share` : pusd(shown.netProceeds)}</span>
+                  <span className="num">{buy ? `${price(maxPrice!)} / share` : pusd(shown.netProceeds)}</span>
                 </div>
               )}
               {!result && buy && shown.cost !== input.amount && (
@@ -630,28 +690,29 @@ function ComboQuoteSheet({
         <ul className="combo-picks">
           {picks?.map((pick) => (
             <li key={pick.market.id}>
-              <span>
-                <strong className="combo-pick-outcome">{pick.outcome.label}</strong>
-                {pick.market.title}
-                <br />
-                <ContractVenues count={coverage(comboRef(pick.market)).count} />
-              </span>
+              <ComboLeg
+                title={pick.market.title}
+                image={pick.market.image}
+                outcome={pick.outcome.label}
+                count={coverage(comboRef(pick.market)).count}
+              />
             </li>
           ))}
           {position?.legs.map((leg) => (
             <li key={leg.legPositionId}>
-              <span>
-                <strong className="combo-pick-outcome">{leg.outcomeLabel ?? leg.outcome}</strong>
-                {leg.title ?? 'Outcome'}
-                <br />
-                <ContractVenues count={coverage(heldRef(leg)).count} />
-              </span>
+              <ComboLeg
+                title={leg.title || 'Market unavailable'}
+                image={leg.imageUrl}
+                outcome={leg.outcomeLabel || leg.outcome || 'Outcome unavailable'}
+                count={coverage(heldRef(leg)).count}
+              />
             </li>
           ))}
         </ul>
         {!result && shown && (
           <div className="small muted">
-            Quotes last about five seconds. Confirmation asks for a fresh quote within your limit.
+            Confirmation requests a fresh quote within your limit.
+            {buy && toleranceBps > 0 && ' A higher price buys fewer shares for the same stake.'}
           </div>
         )}
         {note && (

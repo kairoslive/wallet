@@ -47,19 +47,25 @@ const info = <T>(body: unknown, fetchFn?: Fetch) =>
   );
 
 /** The wallet's Hyperliquid balances. Spot names outcome shares `+<encoding>`; the order book `#<encoding>`. */
-export async function hyperliquidAccount(user: string, fetchFn?: Fetch): Promise<HyperliquidAccount> {
-  const [spot, perps] = await Promise.all([
-    info<SpotState>({ type: 'spotClearinghouseState', user }, fetchFn),
-    info<{ withdrawable?: string }>({ type: 'clearinghouseState', user }, fetchFn).catch(() => ({ withdrawable: '0' })),
-  ]);
+export async function hyperliquidSpot(user: string, fetchFn?: Fetch) {
+  const spot = await info<SpotState>({ type: 'spotClearinghouseState', user }, fetchFn);
+  if (!Array.isArray(spot?.balances)) throw new Error('HL spot balances unavailable.');
   let spotUsdc = 0;
   const shares = new Map<string, number>();
-  for (const b of spot.balances ?? []) {
+  for (const b of spot.balances) {
     const total = Number(b.total);
     if (b.coin === 'USDC') spotUsdc = total - Number(b.hold ?? 0);
-    else if (b.coin.startsWith('+') && total > 0) shares.set(outcomeToken(b.coin), total);
+    else if (/^[+#]\d+[01]$/.test(b.coin) && Number.isFinite(total) && total > 0) shares.set(outcomeToken(b.coin), total);
   }
-  return { spotUsdc, perpsUsdc: Math.max(0, Number(perps.withdrawable ?? 0)), shares };
+  return { spotUsdc, shares };
+}
+
+export async function hyperliquidAccount(user: string, fetchFn?: Fetch): Promise<HyperliquidAccount> {
+  const [spot, perps] = await Promise.all([
+    hyperliquidSpot(user, fetchFn),
+    info<{ withdrawable?: string }>({ type: 'clearinghouseState', user }, fetchFn).catch(() => ({ withdrawable: '0' })),
+  ]);
+  return { ...spot, perpsUsdc: Math.max(0, Number(perps.withdrawable ?? 0)) };
 }
 
 // ---------------------------------------------------------------- withdrawals (wallet-initiated)

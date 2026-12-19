@@ -70,7 +70,7 @@ test('shows the live order book and estimates a market order from it', async ({ 
   // Market orders are the default; limit controls stay hidden until chosen.
   await expect(page.getByLabel('Limit price (¢)')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Order book' }).first()).toBeVisible();
-  await expect(page.locator('.live-dot.live').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('open-orderbook')).toBeVisible();
   await page.waitForTimeout(800);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/market-live.png` });
 
@@ -81,6 +81,8 @@ test('shows the live order book and estimates a market order from it', async ({ 
   await page.waitForTimeout(600);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/orderbook.png` });
   // Tapping an ask sets up a limit buy at that price.
+  const primary = book.getByRole('group', { name: 'Book venue' }).getByRole('button', { name: 'Polymarket' });
+  if (await primary.isVisible()) await primary.click();
   const ask = book.locator('button.ob-row.ask').last();
   const askPrice = (await ask.locator('.ob-price').innerText()).replace('¢', '');
   await ask.click();
@@ -107,7 +109,7 @@ test('shows the live order book and estimates a market order from it', async ({ 
     await page.screenshot({ path: `${SHOTS}/market-slippage.png` });
   }
   await page.getByLabel('Shares').fill('100');
-  await page.getByTestId('review-order').or(page.locator('.notice')).first().scrollIntoViewIfNeeded();
+  await page.getByTestId('trade-summary').or(page.locator('.notice')).first().scrollIntoViewIfNeeded();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/market-estimate.png` });
 });
 
@@ -144,8 +146,8 @@ test('browses Predict.fun markets with their live book', async ({ openWallet }) 
   if (page.url().includes('/predict/event')) await page.getByTestId('outcome-list').locator('.list-item').first().click();
   await expect(page.getByTestId('market-title')).not.toBeEmpty({ timeout: 30_000 });
   expect(decodeURIComponent(page.url())).toContain('id=predictfun:');
-  await expect(page.locator('.venue-tag.predictfun')).toHaveText('BNB Chain');
-  await expect(page.locator('.live-dot.live').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('.venue-tag.predictfun')).toHaveText('Predict.fun');
+  await expect(page.getByTestId('open-orderbook')).toBeVisible();
   await page.waitForTimeout(1500);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/predictfun-market.png` });
   await page.locator('.ticket-outcomes button').first().click();

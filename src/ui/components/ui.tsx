@@ -148,6 +148,8 @@ export function ErrorNote({ error }: { error?: string }) {
  * "Polymarket Perps" stays: it's the name the Perps screens themselves show for that venue.
  */
 export function neutralError(message: string): string {
+  if (message.includes('unexpected Hyperliquid request HyperliquidTransaction:UserSetAbstraction'))
+    return 'The wallet blocked an HL account mode change. Reload the extension, then review unified setup under Predictions → Buying power → HL.';
   if (/has no Polymarket deposit wallet yet/i.test(message)) return 'Set up prediction trading first.';
   return message
     .replace(/https?:\/\/\S*(?:polymarket|predict\.fun|kalshi)\S*/gi, 'the market service')

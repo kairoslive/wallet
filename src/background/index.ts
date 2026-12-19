@@ -5,7 +5,7 @@ import { DappController } from '../core/dapp/controller';
 import { ProviderError } from '../core/dapp/types';
 import { numberToHex } from 'viem';
 import { ChromeApprover } from './approvals';
-import { BUILD_ID } from '../shared/build';
+import { workerRevision } from './revision';
 import {
   DAPP_PORT,
   WALLET_METHODS,
@@ -83,7 +83,7 @@ const bgApi: BackgroundApi = {
   'approvals.list': async () => approver.list(),
   'approvals.resolve': async (id, result) => approver.resolve(id, result),
   activity: async () => touchAutoLock(),
-  buildId: async () => BUILD_ID,
+  buildId: async () => workerRevision,
 };
 
 function isExtensionPage(sender: chrome.runtime.MessageSender): boolean {

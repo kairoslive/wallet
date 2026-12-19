@@ -53,8 +53,8 @@ export interface RoutedSellRequest {
 }
 
 export type PreparedRoute =
-  | { kind: 'kairos'; id: string; route: WalletRoute; expiresAtMs: number }
-  | { kind: 'wallet'; note?: string }
+  | { kind: 'kairos'; id: string; route: WalletRoute; expiresAtMs: number; estimatedFee?: EstimatedFee }
+  | { kind: 'wallet'; note?: string; notes?: string[] }
   | { kind: 'failed'; execution: RouteExecution };
 
 /** An order Kairos is holding at its signature while the user reviews its fee. */
@@ -65,13 +65,15 @@ export interface OrderQuote {
   estimatedFee?: EstimatedFee;
   /** Setup is signed first; the fee shows once Kairos reaches the order itself. */
   setupFirst: boolean;
+  /** This specific pending step changes collateral mode for the entire HL account. */
+  unifiedRequired?: boolean;
   expiresAtMs: number;
 }
 
 export type OrderConfirmation =
   | { kind: 'done'; result: OrderResult }
   /** Nothing was signed for the order: show this quote and ask again. */
-  | { kind: 'review'; quote: OrderQuote; reason: 'fee-changed' | 'stale' | 'expired' };
+  | { kind: 'review'; quote: OrderQuote; reason: 'fee-changed' | 'stale' | 'expired' | 'unified' };
 
 export type LegStatus = 'filled' | 'partial' | 'working' | 'failed' | 'unknown' | 'skipped';
 
@@ -240,7 +242,7 @@ export function toRouteExecution(result: RoutedOrderResult, legs: { key: string;
       status,
       filled,
       avgPrice: order?.avgPrice ? Number(order.avgPrice) : undefined,
-      orderId: l.orderId,
+      orderId: l.orderId || order?.orderId,
       error: l.error ?? (status === 'failed' || status === 'unknown' ? (order?.message ?? undefined) : undefined),
       errorCode: l.errorCode,
     };

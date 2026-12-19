@@ -4,6 +4,8 @@ import type { Account, Network } from '../../core/types';
 import { api, bg } from './api';
 import { BUILD_ID } from '../../shared/build';
 
+declare const __WATCH_UI__: boolean;
+
 interface Toast {
   id: number;
   text: string;
@@ -33,11 +35,34 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [stale, setStale] = useState(false);
 
   useEffect(() => {
-    bg('buildId').then(
-      (id) => setStale(id !== BUILD_ID),
-      // Workers from before build ids existed reject the call outright.
-      () => setStale(true),
-    );
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = typeof __WATCH_UI__ !== 'undefined' && __WATCH_UI__;
+    let checked: string | undefined;
+    const check = async () => {
+      let expected = BUILD_ID;
+      if (watch) {
+        try {
+          const response = await fetch('worker-revision.txt', { cache: 'no-store' });
+          if (response.ok) expected = (await response.text()).trim() || BUILD_ID;
+        } catch {
+          // The watcher can be restarting.
+        }
+      }
+      if (stopped) return;
+      if (expected !== checked) {
+        const active = await bg('buildId').catch(() => undefined);
+        if (stopped) return;
+        checked = active ? expected : undefined;
+        setStale(active !== expected);
+      }
+      if (watch) timer = setTimeout(check, 5000);
+    };
+    void check();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   const refresh = useCallback(async () => {

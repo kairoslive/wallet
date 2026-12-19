@@ -48,7 +48,25 @@ const entries = [
 ];
 
 if (watch) {
-  for (const e of entries) await (await context({ ...common, ...e })).watch();
+  // Chrome keeps an installed MV3 worker running after an on-disk rebuild. Its revision
+  // must change even when Vite and esbuild are still in the same watch session.
+  let workerRevision;
+  const workerPlugin = {
+    name: 'wallet-worker-revision',
+    setup(build) {
+      build.onLoad({ filter: /[/\\]background[/\\]revision\.ts$/ }, () => {
+        workerRevision = Date.now().toString(36);
+        return { contents: `export const workerRevision = ${JSON.stringify(workerRevision)};` };
+      });
+      build.onEnd(({ errors }) => {
+        if (!errors.length && workerRevision) writeFileSync(resolve(dist, 'worker-revision.txt'), workerRevision);
+      });
+    },
+  };
+  for (const e of entries) {
+    const plugins = e.outfile === resolve(dist, 'background.js') ? [workerPlugin] : [];
+    await (await context({ ...common, ...e, plugins })).watch();
+  }
   let revision;
   await viteBuild({
     plugins: [

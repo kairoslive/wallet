@@ -111,8 +111,12 @@ import {
   type PredictionActivity,
 } from '../predictions/plans';
 import {
+  confirmedCandidates,
+  positionCandidates,
   filledTokensMissing,
   heldFromFills,
+  hlHoldings,
+  missingHlHoldings,
   lookupMarkets,
   outcomeBalances,
   recordMarket,
@@ -130,6 +134,7 @@ import {
   verifyLoginRequest,
   verifyRoutePlan,
   verifyRoutedStep,
+  HL_UNIFIED,
   verifySigningRequest,
   verifyVenueLoginRequest,
   verifyWalletCalls,
@@ -175,6 +180,7 @@ import {
   HYPERLIQUID_MIN_DEPOSIT,
   HYPERLIQUID_WITHDRAW_FEE,
   hyperliquidAccount,
+  hyperliquidSpot,
   hyperliquidUsd,
   outcomeToken,
   spotToPerpsAction,
@@ -220,6 +226,9 @@ import {
   comboEnabled,
   comboUnits,
   getComboMarkets,
+  comboLegInfo,
+  labelComboLeg,
+  type ComboLegInfo,
   validateCombo,
   verifyComboResult,
   type ComboInput,
@@ -327,6 +336,7 @@ interface PendingOrder {
   expiresAtMs: number;
   /** A stale quote was already renewed once. */
   staleRetried: boolean;
+  unifiedUsed?: boolean;
   running?: boolean;
 }
 
@@ -337,15 +347,15 @@ class PredictionNotSetUp extends Error {
   }
 }
 
-/** Stops an order at a signature whose fee the user hasn't seen. */
-class FeeReviewNeeded extends Error {
+/** Pauses before an unreviewed fee or unified account change. */
+class OrderReviewNeeded extends Error {
   constructor() {
-    super('Review the order fee before signing.');
-    this.name = 'FeeReviewNeeded';
+    super('Review the order before signing.');
+    this.name = 'OrderReviewNeeded';
   }
 }
 
-/** Whether a step asks for the order signature itself, rather than setup that comes first. */
+/** Identifies a review step. The full request is validated separately before signing. */
 /** A chain error in plain words: viem's short message, without the RPC URL or the raw transaction. */
 function chainError(e: unknown): Error {
   const short = (e as { shortMessage?: unknown })?.shortMessage;
@@ -387,14 +397,14 @@ function checkStoredFeeTx(stored: StoredFeeTx, payment: Extract<FeePayment, { ki
   }
 }
 
-function orderSignatureStep(step: Step): boolean {
-  if (step.request?.method !== 'eth_signTypedData_v4') return false;
+function stepPrimaryType(step: Step): string {
+  if (step.request?.method !== 'eth_signTypedData_v4') return '';
   try {
     const raw = step.request.params[1];
     const td = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { primaryType?: string };
-    return ROUTED_ORDER_SIGNATURES.has(String(td?.primaryType));
+    return String(td?.primaryType);
   } catch {
-    return false;
+    return '';
   }
 }
 
@@ -1848,16 +1858,41 @@ export class WalletService {
     return kairos.getStatus(await this.kairosConfig(), acct.evmAddress, this.fetchFn);
   }
 
+  private readonly comboCatalog = new Map<string, ComboLegInfo>();
+
   async predictionComboMarkets(cursor?: string) {
     await this.comboConfig();
-    return this.memo(`combo-markets|${cursor ?? ''}`, 60_000, () => getComboMarkets(cursor, this.fetchFn));
+    return this.memo(`combo-markets|${cursor ?? ''}`, 60_000, async () => {
+      const page = await getComboMarkets(cursor, this.fetchFn);
+      for (const market of page.markets) {
+        for (const outcome of market.outcomes) {
+          this.comboCatalog.set(outcome.id, { title: market.title, outcome: outcome.label, image: market.image });
+        }
+      }
+      while (this.comboCatalog.size > 2000) this.comboCatalog.delete(this.comboCatalog.keys().next().value!);
+      return page;
+    });
   }
 
   async predictionCombos(accountId: string): Promise<ComboPosition[]> {
-    await this.comboConfig();
-    return this.kairosRead<ComboPosition[]>(accountId, [], (cfg, wallet, token) =>
-      kairos.getCombos(cfg, wallet, token, this.fetchFn),
+    const cfg = await this.comboConfig();
+    const positions = await this.kairosRead<ComboPosition[]>(accountId, [], (config, wallet, token) =>
+      kairos.getCombos(config, wallet, token, this.fetchFn),
     );
+    const missing = [
+      ...new Set(positions.flatMap((p) => p.legs.map((l) => l.legPositionId)).filter((id) => !this.comboCatalog.has(id))),
+    ].sort();
+    const details = missing.length
+      ? await this.memo(`combo-leg-info|${cfg.marketDataUrl}|${missing.join(',')}`, 60000, () =>
+          comboLegInfo(cfg.marketDataUrl, missing, this.fetchFn),
+        ).catch(() => undefined)
+      : undefined;
+    return positions.map((position) => ({
+      ...position,
+      legs: position.legs.map((leg) =>
+        labelComboLeg(leg, this.comboCatalog.get(leg.legPositionId) ?? details?.get(leg.legPositionId)),
+      ),
+    }));
   }
 
   async predictionComboQuote(accountId: string, input: ComboInput): Promise<ComboResult> {
@@ -1932,7 +1967,7 @@ export class WalletService {
 
   private async comboConfig(): Promise<KairosConfig> {
     const cfg = await this.kairosConfig();
-    if (!comboEnabled(cfg.executionUrl)) throw new Error('Combos are currently available on Kairos Staging.');
+    if (!comboEnabled(cfg.executionUrl)) throw new Error('Choose Kairos Production or Staging to use combos.');
     return cfg;
   }
 
@@ -1954,9 +1989,13 @@ export class WalletService {
    * chain when it can be read, since Kairos' position index can lag a fill or a sale.
    */
   async predictionPositions(accountId: string): Promise<PositionsView> {
-    const [data, orders, stats] = await Promise.all([
-      this.kairosRead(accountId, { open: [], resolved: [] }, (cfg, wallet, token) =>
-        kairos.getPositions(cfg, wallet, token, this.fetchFn),
+    const cfg = await this.kairosConfig();
+    const account = await this.predictionAccount(accountId);
+    const [data, orders, stats, spot] = await Promise.all([
+      this.kairosRead<Awaited<ReturnType<typeof kairos.getPositions>>>(
+        accountId,
+        { open: [], resolved: [] },
+        (cfg, wallet, token) => kairos.getPositions(cfg, wallet, token, this.fetchFn),
       ),
       // Recent fills reach the chain before the position index; their markets are checked on-chain below.
       this.kairosRead(accountId, [] as ApiRecord[], (cfg, wallet, token) =>
@@ -1964,21 +2003,39 @@ export class WalletService {
       ).catch(() => [] as ApiRecord[]),
       // Past positions and realized P&L are public trader stats on the trading wallet (best effort).
       this.predictionTraderStats(accountId).catch(() => undefined),
+      hyperliquidSpot(account.evmAddress, this.fetchFn).catch(() => undefined),
     ]);
-    const cfg = await this.kairosConfig();
-    const past = [...(stats?.closed_positions ?? []), ...(stats?.open_positions ?? [])];
+    const hl = hlHoldings(spot?.shares);
+    const reported = stats?.open_positions ?? [];
+    // The execution API sometimes includes enough information to show closed rows
+    // even when trader stats are unavailable. Token-only rows have no known P&L.
+    const closed = stats?.closed_positions?.length ? stats.closed_positions : (data.closed ?? []);
     const metas = await lookupMarkets(
       cfg,
-      [...data.open, ...data.resolved, ...past, ...orders].map((r) => recordMarket(r) ?? ''),
+      [...hl, ...data.open, ...orders, ...reported, ...data.resolved, ...closed].map((r) => recordMarket(r) ?? ''),
       this.fetchFn,
     );
     const indexed = [...data.open, ...data.resolved];
-    const balances = await this.onchainBalances(accountId, data.open, filledTokensMissing(orders, indexed, metas), metas);
-    const open = [...withOnchainSizes(data.open, balances), ...heldFromFills(orders, indexed, metas, balances)];
+    const candidates = positionCandidates(reported, orders, indexed, metas);
+    const balances = await this.onchainBalances(
+      accountId,
+      [...data.open, ...candidates],
+      filledTokensMissing(orders, indexed, metas),
+      metas,
+      spot?.shares,
+    );
+    const confirmed = confirmedCandidates(candidates, balances);
+    const open = [
+      ...withOnchainSizes(data.open, balances),
+      ...confirmed,
+      ...heldFromFills(orders, [...indexed, ...confirmed], metas, balances),
+    ];
+    open.push(...missingHlHoldings(hl, [...open, ...data.resolved], metas));
     const view = toPositionsView({ open, resolved: data.resolved }, metas);
-    if (!stats) return view;
+    if (!spot) view.hlUnavailable = true;
+    if (!Array.isArray(stats?.closed_positions)) view.historyUnavailable = true;
     const shown = new Set(view.positions.map((p) => p.key.split(':')[0]));
-    const { history, realized } = toHistoryView(stats, metas, shown);
+    const { history, realized } = toHistoryView({ ...stats, closed_positions: closed }, metas, shown);
     return { ...view, history, totals: { ...view.totals, realized } };
   }
 
@@ -2959,6 +3016,7 @@ export class WalletService {
     open: ApiRecord[],
     extra: string[],
     metas: Map<string, MarketMeta>,
+    hlShares: Map<string, number> | undefined,
   ): Promise<Map<string, number>> {
     const byVenue = new Map<Venue, Set<string>>();
     const add = (venue: Venue, id: string) => id && byVenue.set(venue, (byVenue.get(venue) ?? new Set()).add(id));
@@ -2970,6 +3028,10 @@ export class WalletService {
     const balances = new Map<string, number>();
     await Promise.all(
       [...byVenue].map(async ([venue, ids]) => {
+        if (venue === 'hyperliquid') {
+          if (hlShares) for (const id of ids) balances.set(id, hlShares.get(outcomeToken(id)) ?? 0);
+          return;
+        }
         const read = await this.predictionTradingBalances(accountId, [...ids], venue).catch(() => undefined);
         read?.forEach((v, k) => balances.set(k, v));
       }),
@@ -3384,6 +3446,8 @@ export class WalletService {
     route?: { ctx: RouteContext; progress: RouteProgress; onStep?: (step: Step) => void; initialStep?: Step },
     options: {
       reconnectPolymarket?: boolean;
+      unifiedSetup?: boolean;
+      approveUnifiedOrder?: (step: Step) => void;
       onOrderSigned?: () => void;
       /** Resume an action already started (an order quoted for review). */
       initialStep?: Step;
@@ -3399,6 +3463,7 @@ export class WalletService {
     const wallet = acct.evmAddress;
     const signText = (message: string) => evm.signMessage(pk, message.startsWith('0x') ? { raw: message as Hex } : message);
     const comboRequests = new Set<string>();
+    const hlApprovals = new Set<string>();
     let signedReconnect = false;
     let tradeSigned = false;
     const running = kairos.runAction<R>(cfg, wallet, action, {
@@ -3418,6 +3483,15 @@ export class WalletService {
           legIndex = leg.index;
         }
         const method = step.request?.method;
+        if (
+          options.unifiedSetup &&
+          (method !== 'eth_signTypedData_v4' ||
+            step.type !== 'setup' ||
+            (step.venue && step.venue !== 'hyperliquid') ||
+            (step.chainId && Number(step.chainId) !== 42161))
+        ) {
+          throw new UnsafeSigningRequestError('expected an HL setup approval');
+        }
         if (reconnectPolymarket && method !== 'eth_signTypedData_v4') {
           throw new UnsafeSigningRequestError('reconnect only requests a Polymarket ownership proof');
         }
@@ -3451,13 +3525,37 @@ export class WalletService {
               : verifyVenueLoginRequest(step, { wallet, action: stepAction });
           return { signature: await signText(message) };
         }
+        const unifiedOrder =
+          !!options.approveUnifiedOrder &&
+          !route &&
+          !tradeSigned &&
+          stepAction.type === 'order' &&
+          stepAction.market.startsWith('hyperliquid:') &&
+          (!step.venue || step.venue === 'hyperliquid') &&
+          (step.chainId == null || Number(step.chainId) === 42161) &&
+          stepPrimaryType(step) === HL_UNIFIED;
+        if (unifiedOrder) options.approveUnifiedOrder!(step);
         const td = verifySigningRequest(step.request, {
+          unifiedOrder,
           wallet,
           tradingWallet,
           action: stepAction,
           tokenId: stepToken,
           noSetup: !!route,
+          unifiedSetup: options.unifiedSetup,
         });
+        if (options.unifiedSetup) {
+          if (
+            td.domain.chainId !== 42161 ||
+            ![HL_UNIFIED, 'HyperliquidTransaction:ApproveAgent', 'HyperliquidTransaction:ApproveBuilderFee'].includes(
+              td.primaryType,
+            ) ||
+            hlApprovals.has(td.primaryType)
+          ) {
+            throw new UnsafeSigningRequestError('unexpected or duplicate HL setup approval');
+          }
+          hlApprovals.add(td.primaryType);
+        }
         if (reconnectPolymarket) {
           if (signedReconnect && step.type === 'setup' && td.primaryType === 'Batch' && td.domain.name === 'DepositWallet') {
             throw new PredictionOrderError(
@@ -3563,6 +3661,13 @@ export class WalletService {
    */
   async predictionSetup(accountId: string, venues?: Venue[]): Promise<SetupResult> {
     return this.runPredictionAction<SetupResult>(accountId, venues?.length ? { type: 'setup', venues } : { type: 'setup' });
+  }
+
+  /** Separate from automatic trading setup. The user reviewed unified collateral in the HL sheet. */
+  async predictionSetupUnifiedHL(accountId: string): Promise<SetupResult> {
+    return this.runPredictionAction<SetupResult>(accountId, { type: 'setup', venues: ['hyperliquid'] }, undefined, undefined, {
+      unifiedSetup: true,
+    });
   }
 
   async predictionReconnectPolymarket(accountId: string): Promise<SetupResult> {
@@ -3715,11 +3820,13 @@ export class WalletService {
   }
 
   private orderQuote(id: string, p: PendingOrder): OrderQuote {
+    const primaryType = stepPrimaryType(p.step);
     return {
       id,
       venue: p.market.venue,
       estimatedFee: p.shownFee,
-      setupFirst: !p.shownFee && !orderSignatureStep(p.step),
+      setupFirst: !p.shownFee && !ROUTED_ORDER_SIGNATURES.has(primaryType),
+      ...(p.market.venue === 'hyperliquid' && primaryType === HL_UNIFIED ? { unifiedRequired: true } : {}),
       expiresAtMs: p.expiresAtMs,
     };
   }
@@ -3729,7 +3836,12 @@ export class WalletService {
    * Returns `review` instead of signing when the fee to sign isn't that one: the order reached its fee
    * only after setup, or the quote went stale or expired and was renewed (once) with a new fee.
    */
-  async predictionConfirmOrder(accountId: string, id: string, shownFee?: EstimatedFee): Promise<OrderConfirmation> {
+  async predictionConfirmOrder(
+    accountId: string,
+    id: string,
+    shownFee?: EstimatedFee,
+    approveUnified = false,
+  ): Promise<OrderConfirmation> {
     const cfg = await this.kairosConfig();
     const p = this.pendingOrders.get(id);
     if (!p || p.accountId !== accountId || p.executionUrl !== cfg.executionUrl || p.running) {
@@ -3752,15 +3864,27 @@ export class WalletService {
     p.running = true;
     let signed = false;
     let review: Step | undefined;
+    let reviewUnified = false;
     try {
       const result = await this.runPredictionAction<OrderResult>(accountId, { type: 'order', ...p.order }, p.tokenId, undefined, {
         initialStep: p.step,
+        approveUnifiedOrder: (step) => {
+          if (p.market.venue !== 'hyperliquid' || p.unifiedUsed)
+            throw new UnsafeSigningRequestError('unexpected or duplicate HL account mode change');
+          // An approval never follows a later step or a replacement order.
+          if (approveUnified !== true || step !== p.step) {
+            review = step;
+            reviewUnified = true;
+            throw new OrderReviewNeeded();
+          }
+          p.unifiedUsed = true;
+        },
         onOrderSigned: () => (signed = true),
         approveFee: (step) => {
           const fee = stepFee(step);
           if (fee && !sameEstimatedFee(fee, p.shownFee)) {
             review = step;
-            throw new FeeReviewNeeded();
+            throw new OrderReviewNeeded();
           }
         },
       });
@@ -3769,12 +3893,12 @@ export class WalletService {
         throw new PredictionOrderError('The order outcome is unconfirmed.', 'ORDER_OUTCOME_UNKNOWN');
       return { kind: 'done', result };
     } catch (e) {
-      if (e instanceof FeeReviewNeeded && review) {
+      if (e instanceof OrderReviewNeeded && review) {
         // Kairos is holding the order at this signature; the next confirm resumes right here.
         p.step = review;
-        p.shownFee = stepFee(review);
+        if (!reviewUnified) p.shownFee = stepFee(review);
         p.running = false;
-        return { kind: 'review', quote: this.orderQuote(id, p), reason: 'fee-changed' };
+        return { kind: 'review', quote: this.orderQuote(id, p), reason: reviewUnified ? 'unified' : 'fee-changed' };
       }
       this.pendingOrders.delete(id);
       if (isFeeQuoteStale(e)) {
@@ -4217,7 +4341,12 @@ export class WalletService {
       if (block) throw await this.feeBlocked(accountId, undefined, block);
       if (STAGING_BUILD || !routedOrderUnavailable(err)) throw err;
       if ((err as HttpError).status === 403 || (err as HttpError).status === 404) this.routedOrderOff.add(cfg.executionUrl);
-      return { kind: 'wallet', note: (err as Error).message };
+      const notes = ((err as HttpError).body as { route?: { notes?: unknown } } | undefined)?.route?.notes;
+      return {
+        kind: 'wallet',
+        note: (err as Error).message,
+        notes: Array.isArray(notes) ? notes.filter((note): note is string => typeof note === 'string') : undefined,
+      };
     }
     if (step.status === 'failed') {
       const result = step.result as RoutedOrderResult | null;
@@ -4248,6 +4377,8 @@ export class WalletService {
       if (!parsed) throw new UnsafeSigningRequestError('Kairos sent a SOR fee estimate the wallet cannot read');
       route = { ...route, sorFeeEstimate: parsed };
     }
+    // A step prices only its own leg. Never present it as a multi-leg total or add it to SOR.
+    const estimatedFee = !route.sorFeeEstimate && route.legs.length === 1 ? stepFee(step) : undefined;
     const expiresAtMs = Math.min(step.expiresAtMs ?? Infinity, Date.now() + 60_000);
     if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now() || !step.id) throw new Error('This route has expired.');
     for (const [id, pending] of this.pendingRoutes) if (pending.expiresAtMs <= Date.now()) this.pendingRoutes.delete(id);
@@ -4263,7 +4394,7 @@ export class WalletService {
       ctx,
       plan: progress.plan!,
     });
-    return { kind: 'kairos', id, expiresAtMs, route };
+    return { kind: 'kairos', id, expiresAtMs, route, estimatedFee };
   }
 
   async predictionExecuteRoutedBuy(accountId: string, id: string): Promise<RouteExecution> {

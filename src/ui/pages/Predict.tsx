@@ -1,6 +1,7 @@
+import { venueName } from '../lib/venueName';
 import { ContractVenues, venueHint, type Coverage } from '../components/ContractVenues';
 import { STAGING_BUILD } from '../../shared/build';
-import { TradeActivity } from '../components/TradeActivity';
+import { TradeActivitySheet } from '../components/TradeActivity';
 import { PredictionFees } from '../components/PredictionFees';
 import { PositionIntentSheet } from '../components/PositionTools';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -105,9 +106,9 @@ export function venueHold(vs?: VenueStatus): string | undefined {
   return undefined;
 }
 
-/** A small label naming the venue, the same on every market, position and order. */
+/** A small label naming the venue, used on markets and orders. */
 export function VenueTag({ venue }: { venue: Venue }) {
-  return <span className={`venue-tag ${venue}`}>{VENUE_INFO[venue].name}</span>;
+  return <span className={`venue-tag ${venue}`}>{venueName(venue)}</span>;
 }
 
 /** Where each venue's trading money sits. */
@@ -145,6 +146,8 @@ export function venueLine(venue: Venue, vs: VenueStatus): { text: string; attent
   if (short) return { text: shortfallText(venue, short), attention: true, action: short.gas ? 'Add BNB' : 'Add funds' };
   const perps = perpsUsdc(vs);
   if (perps > 0) return { text: `${usd(perps)} more in your Hyperliquid perps`, attention: false };
+  if (venue === 'hyperliquid' && vs.next === 'setup')
+    return { text: 'Complete HL setup to enable routing.', attention: true, action: 'Set up' };
   if (vs.next === 'setup') return { text: 'Sets up with your first order', attention: false };
   return { text: VENUE_HOLDING[venue], attention: false };
 }
@@ -164,10 +167,10 @@ function VenueRow({ venue, vs, onOpen }: { venue: Venue; vs: VenueStatus; onOpen
       onClick={onOpen}
       data-testid={`venue-balance-${venue}`}
       title={line.text}
-      aria-label={`${VENUE_INFO[venue].name}, ${usd(balance)}. ${line.text}`}
+      aria-label={`${venueName(venue)}, ${usd(balance)}. ${line.text}`}
     >
       <span className={`venue-dot ${venue}`} aria-hidden />
-      <span className="name">{VENUE_INFO[venue].name}</span>
+      <span className="name">{venueName(venue)}</span>
       {line.action && (
         <span className="venue-action" data-testid="venue-shortfall">
           {line.action}
@@ -205,18 +208,66 @@ export function VenueSheet({
   requireSetup?: boolean;
 }) {
   const { toast } = useWallet();
-  const [view, setView] = useState<'main' | 'add-pusd' | 'deposit' | 'withdraw'>('main');
+  const [view, setView] = useState<'main' | 'add-pusd' | 'deposit' | 'withdraw' | 'unified'>('main');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [setupNeeded, setSetupNeeded] = useState(requireSetup);
   const vs = venueStatus(status, venue);
   if (!vs) return null;
-  const { name } = VENUE_INFO[venue];
+  const name = venueName(venue);
   const line = venueLine(venue, vs);
   const short = venueShortfall(vs);
   const balance = Number(vs.balance ?? 0);
   const needsSetup = venue === 'polymarket' && (vs.next === 'setup' || setupNeeded);
 
+  if (venue === 'hyperliquid' && view === 'unified') {
+    return (
+      <Sheet title="HL unified account" onClose={busy ? () => undefined : onClose}>
+        <div className="stack" style={{ gap: 14 }}>
+          <div>
+            Setup can switch this entire Hyperliquid account to unified mode. Spot balances can back cross-margin positions in the
+            same asset and are exposed to losses on those positions.
+          </div>
+          <div className="small muted">
+            Setup can also authorize Kairos to trade and cancel orders and approve a builder fee of up to 0.1%. It cannot withdraw
+            funds. No order will be placed.
+          </div>
+          <ErrorNote error={error} />
+          <Button
+            loading={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError(undefined);
+              try {
+                const result = await api.predictionSetupUnifiedHL(accountId);
+                if (!(result.venues?.hyperliquid?.ready ?? result.ready))
+                  throw new Error('HL setup is not ready. Check your venue status.');
+                toast('HL trading ready');
+                await onChange();
+                onClose();
+              } catch (e) {
+                setError((e as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Approve unified HL setup
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              setError(undefined);
+              setView('main');
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </Sheet>
+    );
+  }
   if (view === 'add-pusd') {
     return <AddFundsSheet tradingWallet={status.tradingWallet} onClose={onClose} onDone={async () => void (await onChange())} />;
   }
@@ -299,6 +350,18 @@ export function VenueSheet({
             )}
           </div>
         )}
+        {venue === 'hyperliquid' && (
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              setError(undefined);
+              setView('unified');
+            }}
+          >
+            Review unified account setup
+          </Button>
+        )}
         {venue !== 'polymarket' && <div className="small muted">{VENUE_WITHDRAW[venue]}</div>}
       </div>
     </Sheet>
@@ -357,10 +420,18 @@ function PredictScreen() {
     <div className="screen predictions">
       <TopBar
         title="Predictions"
+        noBack
         right={
-          <button className="combo-nav" onClick={() => navigate('/predict/combos')}>
-            <Icon name="layers" size={15} /> Combos
-          </button>
+          <>
+            {(!account?.evmAddress || error || (!status?.venues && status?.next === 'setup')) && (
+              <button className="combo-nav" onClick={() => navigate('/', undefined, true)}>
+                Wallet
+              </button>
+            )}
+            <button className="combo-nav" onClick={() => navigate('/predict/combos')}>
+              <Icon name="layers" size={15} /> Combos
+            </button>
+          </>
         }
       />
       <div className="tabs wallet-tabs" role="tablist" aria-label="Predictions">
@@ -382,37 +453,34 @@ function PredictScreen() {
             Switch to an account with an EVM address to {tab === 'markets' ? 'trade predictions' : 'view your ' + tab}.
           </div>
         ) : (
-          <>
-            <TradingCard
-              status={status}
-              error={error}
-              onChange={reload}
-              onAddFunds={() => setAddFunds({})}
-              onWithdraw={() => setWithdrawing(true)}
-            />
-            {status && account && (
-              <RecoveryCard
-                key={recoveryKey}
-                autoStart={recoveryKey > 0}
-                accountId={account.id}
+          tab !== 'positions' && (
+            <>
+              <TradingCard
+                key={status?.venues ? tab : undefined}
+                status={status}
+                error={error}
                 onChange={reload}
-                onConvert={() => setAddFunds({ preset: { networkId: 'polygon', address: USDC_POLYGON } })}
+                onAddFunds={() => setAddFunds({})}
+                onWithdraw={() => setWithdrawing(true)}
               />
-            )}
-          </>
+              {status && account && (
+                <RecoveryCard
+                  key={recoveryKey}
+                  autoStart={recoveryKey > 0}
+                  accountId={account.id}
+                  onChange={reload}
+                  onConvert={() => setAddFunds({ preset: { networkId: 'polygon', address: USDC_POLYGON } })}
+                />
+              )}
+            </>
+          )
         )}
         {tab === 'markets' && <MarketList />}
         {tab === 'positions' && account?.evmAddress && (
-          <>
-            <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <PredictionFees accountId={account.id} />
-              <TradeActivity accountId={account.id} />
-            </div>
-            <Positions
-              accountId={account.id}
-              combos={state.settings.apis.kairosEnabled && comboEnabled(state.settings.apis.kairosExecutionUrl)}
-            />
-          </>
+          <Positions
+            accountId={account.id}
+            combos={state.settings.apis.kairosEnabled && comboEnabled(state.settings.apis.kairosExecutionUrl)}
+          />
         )}
         {tab === 'orders' && account?.evmAddress && <Orders accountId={account.id} />}
       </div>
@@ -441,6 +509,64 @@ function PredictScreen() {
 }
 
 // ------------------------------------------------------------------ trading wallet status
+
+function TradingActions({ accountId }: { accountId: string }) {
+  const [panel, setPanel] = useState<'menu' | 'activity'>();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setPanel(undefined);
+    trigger.current?.focus();
+  };
+  useEffect(() => {
+    if (panel !== 'menu') return;
+    const dismiss = (e: Event) => {
+      if (!root.current?.contains(e.target as Node)) setPanel(undefined);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [panel]);
+  return (
+    <>
+      <div className="trading-actions" ref={root}>
+        <button
+          ref={trigger}
+          className="trading-more"
+          aria-label="More trading options"
+          aria-expanded={panel === 'menu'}
+          onClick={() => setPanel(panel === 'menu' ? undefined : 'menu')}
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+            <circle cx="3" cy="9" r="1.4" />
+            <circle cx="9" cy="9" r="1.4" />
+            <circle cx="15" cy="9" r="1.4" />
+          </svg>
+        </button>
+        {panel === 'menu' && (
+          <div className="trading-dropdown">
+            <PredictionFees accountId={accountId} />
+            <button className="mini-btn" onClick={() => setPanel('activity')}>
+              Trade activity
+            </button>
+            <button className="mini-btn wallet-exit" onClick={() => navigate('/', undefined, true)}>
+              Back to wallet
+            </button>
+          </div>
+        )}
+      </div>
+      {panel === 'activity' && <TradeActivitySheet accountId={accountId} onClose={close} />}
+    </>
+  );
+}
 
 function TradingCard({
   status,
@@ -514,9 +640,12 @@ function TradingCard({
           </div>
         </div>
         <div className="stack" style={{ gap: 6 }}>
-          <Button small variant={status.next === 'fund' ? 'primary' : 'secondary'} icon="plus" onClick={onAddFunds}>
-            Add funds
-          </Button>
+          <div className="row">
+            <Button small variant={status.next === 'fund' ? 'primary' : 'secondary'} icon="plus" onClick={onAddFunds}>
+              Add funds
+            </Button>
+            <TradingActions accountId={account.id} />
+          </div>
           {Number(status.balance ?? 0) > 0 && (
             <Button small variant="secondary" icon="send" onClick={onWithdraw} data-testid="withdraw-open">
               Withdraw
@@ -546,9 +675,7 @@ function VenuesCard({
   onWithdraw: () => void;
 }) {
   const venues = tradedVenues(status);
-  const route = useRoute();
   const [expanded, setExpanded] = useState(false);
-  const showRows = expanded || route.query.get('tab') === 'positions';
   const [open, setOpen] = useState<Venue>();
   const [choosing, setChoosing] = useState(false);
   const total = venues.reduce((t, v) => t + Number(venueStatus(status, v)?.balance ?? 0), 0);
@@ -562,29 +689,23 @@ function VenuesCard({
   return (
     <div className="prediction-funds" data-testid="prediction-balance">
       <div className="row">
-        {route.query.get('tab') === 'positions' ? (
-          <div className="spacer">
-            <div className="label">Buying power</div>
-            <div className="buying-power num">{usd(total)}</div>
-          </div>
-        ) : (
-          <button
-            className="funds-toggle"
-            aria-expanded={showRows}
-            aria-label={`Buying power ${usd(total)}, venue balances`}
-            onClick={() => setExpanded(!expanded)}
-          >
-            <span className="label">
-              Buying power <Icon name="chevronDown" size={14} />
-            </span>
-            <span className="buying-power num">{usd(total)}</span>
-          </button>
-        )}
+        <button
+          className="funds-toggle"
+          aria-expanded={expanded}
+          aria-label={`Buying power ${usd(total)}, venue balances`}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <span className="label">
+            Buying power <Icon name="chevronDown" size={14} />
+          </span>
+          <span className="buying-power num">{usd(total)}</span>
+        </button>
         <Button small variant={total > 0 ? 'secondary' : 'primary'} icon="plus" onClick={() => setChoosing(true)}>
           Add funds
         </Button>
+        <TradingActions accountId={accountId} />
       </div>
-      {showRows && rows(setOpen)}
+      {expanded && rows(setOpen)}
       {choosing && (
         <Sheet title="Add funds to" onClose={() => setChoosing(false)}>
           <div className="stack" style={{ gap: 8 }}>
@@ -1539,46 +1660,61 @@ export function Thumb({ image, title }: { image?: string; title: string }) {
 
 function Positions({ accountId, combos }: { accountId: string; combos: boolean }) {
   // Shown at once on revisit, refreshed behind it.
-  const { data, error } = usePositions(accountId);
+  const { data, error, refreshError, refreshing, reload } = usePositions(accountId, true);
   const coverage = useContractLinks(data?.positions);
+  const { state } = useWallet();
   // Same key and options as the combos screen, so the two share one cache entry.
   const comboQuery = useQuery<ComboPosition[]>(
-    combos ? `predict:combos:${accountId}` : undefined,
+    combos ? `p/combos/${accountId}/${state.settings.apis.kairosExecutionUrl}` : undefined,
     () => api.predictionCombos(accountId),
     { refreshMs: 15_000 },
   );
   const liveCombos = combos ? (comboQuery.data ?? []).filter((c) => Number(c.sharesBalance) > 0) : [];
   if (error) return <ErrorNote error={error} />;
   if (!data) return <ListSkeleton rows={3} />;
-  if (!data.positions.length && !data.history.length && !liveCombos.length)
-    return (
-      <Empty title="No positions yet">
-        Shares you buy show up here.{' '}
-        <button className="link-btn" onClick={() => navigate('/predict', { tab: 'markets' }, true)}>
-          Browse markets
-        </button>
-      </Empty>
-    );
   const { totals } = data;
+  const valued = data.positions.every((p) => p.value !== undefined);
+  const priced = data.positions.every((p) => p.avgPrice !== undefined);
   const open = data.positions.filter((p) => p.state === 'open');
   const resolved = data.positions.filter((p) => p.state !== 'open');
   return (
     <div className="stack" style={{ gap: 12 }}>
-      {!data.positions.length && !liveCombos.length && <div className="small muted center">No open positions right now.</div>}
+      {data.hlUnavailable && (
+        <div role="status" className="small muted center">
+          Couldn’t verify HL balances. Positions may be incomplete.
+        </div>
+      )}
+      {refreshError && (
+        <div role="status" className="small muted center">
+          Couldn’t refresh positions. Showing the last update.
+        </div>
+      )}
+      {!data.positions.length && !liveCombos.length && (
+        <div className="small muted center stack" style={{ gap: 6 }}>
+          <span role="status">{refreshing ? 'Checking positions…' : 'No open positions reported yet.'}</span>
+          <span>Recent fills can take a moment to appear.</span>
+          <div>
+            <button className="link-btn" onClick={() => navigate('/predict', { tab: 'orders', view: 'history' }, true)}>
+              Order history
+            </button>
+            {' · '}
+            <button className="link-btn" disabled={refreshing} onClick={() => void reload()}>
+              Refresh
+            </button>
+          </div>
+        </div>
+      )}
       {data.positions.length > 0 && (
         <div className="portfolio-summary" data-testid="positions-summary">
           <div>
             <div className="small muted">Positions value</div>
-            <div className="portfolio-value num">{usd(totals.value)}</div>
+            <div className="portfolio-value num">{valued ? usd(totals.value) : '—'}</div>
           </div>
           <div style={{ textAlign: 'right' }}>
             <div className="small muted">Unrealized P&amp;L</div>
             <div className={`num portfolio-pnl ${totals.pnl >= 0 ? 'pos' : 'neg'}`}>
-              {signedUsd(totals.pnl)}
-              {totals.pnlPct !== undefined && <span className="small"> ({signedPct(totals.pnlPct)})</span>}
-            </div>
-            <div className="small muted num">
-              Cost {usd(totals.cost)} · {data.positions.length} {data.positions.length === 1 ? 'position' : 'positions'}
+              {priced && valued ? signedUsd(totals.pnl) : '—'}
+              {priced && valued && totals.pnlPct !== undefined && <span className="small"> ({signedPct(totals.pnlPct)})</span>}
             </div>
           </div>
         </div>
@@ -1599,6 +1735,14 @@ function Positions({ accountId, combos }: { accountId: string; combos: boolean }
         </>
       )}
       {liveCombos.length > 0 && <ComboPositions combos={liveCombos} />}
+      {data.historyUnavailable && (
+        <div className="small muted center" role="status">
+          {data.history.length ? 'Closed positions may be out of date.' : 'Couldn’t load closed positions.'}{' '}
+          <button className="link-btn" disabled={refreshing} onClick={() => void reload()}>
+            {refreshing ? 'Refreshing…' : 'Retry'}
+          </button>
+        </div>
+      )}
       {data.history.length > 0 && <ClosedPositions history={data.history} realized={totals.realized} />}
     </div>
   );
@@ -1620,25 +1764,31 @@ function ComboPositions({ combos }: { combos: ComboPosition[] }) {
               ? `${c.legsPending} pending`
               : 'Settled';
         return (
-          <div className="position-card" key={c.comboPositionId}>
-            <button className="position-main" onClick={open}>
-              <span className="market-thumb market-thumb-letter" aria-hidden="true">
-                <Icon name="layers" size={16} />
+          <button type="button" className="position-card combo-preview" key={c.comboPositionId} onClick={open}>
+            <span className="combo-preview-head">
+              <strong>{c.legs.length}-leg combo</strong>
+              <span className="num">{shareCount(Number(c.sharesBalance))} shares</span>
+            </span>
+            {c.legs.slice(0, 4).map((leg) => {
+              const title = leg.title?.trim() || 'Market unavailable';
+              const outcome = leg.outcomeLabel?.trim() || leg.outcome?.trim() || '—';
+              const side = outcome.toLowerCase();
+              return (
+                <span className="combo-preview-leg" key={leg.legPositionId} title={title + ' · ' + outcome}>
+                  <Thumb image={leg.imageUrl} title={title} />
+                  <span className="combo-preview-question">{title}</span>
+                  <span className={'combo-leg-side ' + (side === 'yes' || side === 'no' ? side : '')}>{outcome}</span>
+                </span>
+              );
+            })}
+            <span className="combo-preview-foot">
+              <span className={c.redeemable ? 'pos' : lost ? 'neg' : ''}>{status}</span>
+              <span>
+                {c.legs.length > 4 ? `View all ${c.legs.length} legs` : 'View combo'}
+                <Icon name="chevronRight" size={13} />
               </span>
-              <div className="main">
-                <div className="position-title">{c.legs.length}-leg combo</div>
-                <div className="small muted ellipsis">
-                  {c.legs.map((leg) => leg.outcomeLabel ?? leg.outcome ?? leg.title ?? 'Outcome').join(' · ')}
-                </div>
-              </div>
-              <div className="end">
-                <div className="num" style={{ fontWeight: 600 }}>
-                  {shareCount(Number(c.sharesBalance))} shares
-                </div>
-                <div className={`small ${c.redeemable ? 'pos' : lost ? 'neg' : 'muted'}`}>{status}</div>
-              </div>
-            </button>
-          </div>
+            </span>
+          </button>
         );
       })}
     </div>
@@ -1682,7 +1832,7 @@ function ClosedPositions({ history, realized }: { history: PositionView[]; reali
 function ClosedCard({ p, count }: { count?: number | null; p: PositionView }) {
   const pnl = p.realizedPnl ?? 0;
   return (
-    <div className="position-card closed">
+    <div className="position-card closed" data-venue={p.venue}>
       <button
         className="position-main"
         onClick={() => p.marketId && navigate('/predict/market', { id: p.marketId, outcome: p.outcome, ...venueHint(count) })}
@@ -1690,11 +1840,12 @@ function ClosedCard({ p, count }: { count?: number | null; p: PositionView }) {
       >
         <Thumb image={p.image} title={p.title} />
         <div className="main">
-          <div className="position-title">{p.title}</div>
-          {p.subtitle && <div className="small muted ellipsis">{p.subtitle}</div>}
+          <div className="position-title" title={venueName(p.venue)}>
+            {p.title}
+          </div>
+          {p.subtitle && p.subtitle.trim() !== p.title.trim() && <div className="small muted ellipsis">{p.subtitle}</div>}
           <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
             <span className={`outcome-pill ${outcomeTone(p.outcome)}`}>{p.outcome}</span>
-            <VenueTag venue={p.venue} />
             <ContractVenues count={count} />
             {p.avgPrice !== undefined && <span className="small muted num">Avg {cents(p.avgPrice)}</span>}
           </div>
@@ -1716,18 +1867,19 @@ function PositionCard({ p, accountId, coverage }: { coverage: Coverage; p: Posit
     p.marketId &&
     navigate('/predict/market', { id: p.marketId, outcome: p.outcome, ...venueHint(coverage.count), ...(side ? { side } : {}) });
   return (
-    <div className="position-card">
+    <div className="position-card" data-venue={p.venue}>
       <button className="position-main" onClick={() => go()} disabled={!p.marketId}>
         <Thumb image={p.image} title={p.title} />
         <div className="main">
-          <div className="position-title">{p.title}</div>
-          {p.subtitle && <div className="small muted ellipsis">{p.subtitle}</div>}
+          <div className="position-title" title={venueName(p.venue)}>
+            {p.title}
+          </div>
+          {p.subtitle && p.subtitle.trim() !== p.title.trim() && <div className="small muted ellipsis">{p.subtitle}</div>}
           <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
             <span className={`outcome-pill ${outcomeTone(p.outcome)}`}>{p.outcome}</span>
             <span className="small num" style={{ fontWeight: 550 }}>
               {shareCount(p.shares)} shares
             </span>
-            <VenueTag venue={p.venue} />
             <ContractVenues count={coverage.count} matched={p.state === 'open' && coverage.matched} />
           </div>
           {p.avgPrice !== undefined && (
@@ -1818,7 +1970,8 @@ const STATUS_LABEL: Record<string, string> = {
 
 function Orders({ accountId }: { accountId: string }) {
   const { toast } = useWallet();
-  const [open, setOpen] = useState(true);
+  const route = useRoute();
+  const [open, setOpen] = useState(() => route.query.get('view') !== 'history');
   const { data: orders, error, reload } = useOrders(accountId, open);
   const coverage = useContractLinks(orders);
   const [busy, setBusy] = useState<string>();

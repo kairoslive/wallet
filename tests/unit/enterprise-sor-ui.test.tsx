@@ -1,12 +1,20 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FeeBlockedNotice, PredictionFees, SorFeeEstimateRows, UnifiedFeeCard } from '../../src/ui/components/PredictionFees';
+import {
+  feeBrief,
+  sorFeeBrief,
+  FeeBlockedNotice,
+  PredictionFees,
+  SorFeeEstimateRows,
+  UnifiedFeeCard,
+} from '../../src/ui/components/PredictionFees';
 import { PredictionOrderError } from '../../src/core/predictions/execution';
 import type { FeeSettlement, FeeSummary } from '../../src/core/predictions/fees';
 import type { SorFeeEstimate } from '../../src/core/predictions/types';
 
 const mocks = vi.hoisted(() => ({
   staging: false,
+  preferGasSponsorship: undefined as boolean | undefined,
   open: vi.fn(),
   pay: vi.fn(),
   read: vi.fn(),
@@ -23,7 +31,10 @@ vi.mock('../../src/ui/lib/api', () => ({
   api: { predictionFeeOpen: mocks.open, predictionFeePay: mocks.pay, predictionFeeSettlement: mocks.read },
 }));
 vi.mock('../../src/ui/lib/store', () => ({
-  useWallet: () => ({ account: { id: 'a', evmAddress: '0x01' }, state: { settings: { networks: [] } } }),
+  useWallet: () => ({
+    account: { id: 'a', evmAddress: '0x01' },
+    state: { settings: { networks: [], preferGasSponsorship: mocks.preferGasSponsorship } },
+  }),
 }));
 vi.mock('../../src/ui/lib/router', () => ({ navigate: vi.fn() }));
 vi.mock('../../src/ui/lib/predictQueries', () => ({
@@ -35,6 +46,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   mocks.staging = false;
+  mocks.preferGasSponsorship = undefined;
   mocks.feesData = undefined;
 });
 
@@ -65,6 +77,14 @@ const sampleEstimate: SorFeeEstimate = {
 };
 
 describe('Enterprise SOR UI components', () => {
+  it('keeps the partner share out of the quoted Kairos fee and marks previews', () => {
+    expect(sorFeeBrief(sampleEstimate)).toBe('Est. Kairos $0.02 · Partner $2.00');
+    expect(sorFeeBrief({ ...sampleEstimate, billingMode: 'sor_shadow' })).toContain('Preview only');
+    expect(
+      feeBrief({ assetKey: 'polygon:pusd', decimals: 6, kairosFee: '0.002500', partnerFee: '0', totalFee: '0.002500' }),
+    ).toBe('Est. Kairos $0.0025');
+  });
+
   it('renders SorFeeEstimateRows with benchmark venue, savings bps, Kairos fee, partner share, and uncapped notice', () => {
     render(<SorFeeEstimateRows estimate={sampleEstimate} />);
     expect(screen.getByTestId('sor-benchmark').textContent).toContain('predictfun @ 44.00¢');
@@ -206,3 +226,34 @@ it('shows staging automatic fee progress without a payment prompt or a second pa
   expect(screen.queryByTestId('unified-rail-select')).toBeNull();
   expect(mocks.open).not.toHaveBeenCalled();
 });
+
+it.each([
+  [undefined, 'polygon:pusd'],
+  [true, 'polygon:pusd'],
+  [false, 'base:usdc'],
+] as const)(
+  'respects the gas preference (%s) for a separate trading wallet without opening a payment',
+  (preference, expected) => {
+    mocks.preferGasSponsorship = preference;
+    const summary: FeeSummary = {
+      ...unifiedSummary,
+      availableRails: ['base:usdc', 'polygon:pusd'],
+      venues: [
+        {
+          venue: 'polymarket',
+          holdingWallet: TREASURY,
+          assetKey: 'polygon:pusd',
+          decimals: 6,
+          owedRaw: '0',
+          thresholdRaw: '10000000',
+          settlementBlocking: true,
+          settlement: null,
+        },
+      ],
+    };
+    render(<UnifiedFeeCard accountId="a" summary={summary} />);
+    expect((screen.getByTestId('unified-rail-select') as HTMLSelectElement).value).toBe(expected);
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(mocks.pay).not.toHaveBeenCalled();
+  },
+);

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { getAddress } from 'viem';
 import {
+  comboEnabled,
+  comboBuyLimit,
+  comboLegInfo,
+  labelComboLeg,
   comboPositionId,
   legConditionId,
   comboRedeemMarket,
@@ -87,6 +91,13 @@ const verify = (input: ComboTradeInput, typedData = order()) =>
   );
 
 describe('Polymarket combo identities', () => {
+  it('allows only the official production and staging execution endpoints', () => {
+    expect(comboEnabled('https://execution.kairos.trade/')).toBe(true);
+    expect(comboEnabled('https://staging-execution.kairos.trade')).toBe(true);
+    expect(comboEnabled('https://execution.kairos.trade.example.org')).toBe(false);
+    expect(comboEnabled('http://execution.kairos.trade')).toBe(false);
+  });
+
   it('derives the same YES position ID as the deployed Polygon CombinatorialModule', () => {
     expect(comboPositionId(legs).toString()).toBe(positionId);
     expect(comboPositionId([...legs].reverse()).toString()).toBe(positionId);
@@ -178,4 +189,76 @@ it('looks up both held sides under the same Polymarket condition', () => {
   expect(legConditionId(noA)).toEqual('0x' + BigInt(yesA).toString(16).padStart(64, '0'));
   expect(legConditionId(yesA)).toEqual(legConditionId(noA));
   expect(legConditionId('invalid')).toBeUndefined();
+});
+
+it('covers a floored maker ratio without including exchange fees or adding unrequested slippage', () => {
+  const q = { price: '0.333333', shares: '3', cost: '1.02', exchangeFee: '0.02' };
+  expect(comboBuyLimit(q)).toBe('0.333334');
+  expect(comboBuyLimit({ ...q, price: '0.333334' })).toBe('0.333334');
+  expect(comboBuyLimit({ ...q, cost: '1.019999' })).toBe('0.333333');
+  expect(comboBuyLimit({ ...q, cost: '1.50' })).toBe('0.333333');
+  expect(comboBuyLimit({ ...q, price: '0.99' }, 200)).toBe('1');
+  expect(comboBuyLimit({ ...q, price: '0.40' }, 50)).toBe('0.402');
+});
+
+it('recovers the exact question and named outcome for repeated combo dates and empty titles', async () => {
+  const calls: string[] = [];
+  const info = await comboLegInfo('https://md.example', [noA, yesB, noA], async (url, init) => {
+    calls.push(String(url));
+    const body = JSON.parse(String(init?.body));
+    if (String(url).endsWith('/resolve')) {
+      expect(body.requests.map((r: { identifier: string }) => r.identifier)).toEqual([noA, yesB]);
+      return Response.json({
+        results: [
+          { found: true, identifier: yesB, market_id: 'b' },
+          { found: true, identifier: noA, market_id: 'a' },
+        ],
+      });
+    }
+    expect(body.market_ids).toEqual(['a', 'b']);
+    return Response.json({
+      markets: {
+        b: {
+          title: 'Who wins the final?',
+          image: 'https://images.example/final.png',
+          outcomes: [{ token_id: yesB, outcome: 'Indiana' }],
+        },
+        a: {
+          title: 'Will the launch happen by December 31?',
+          outcomes: [
+            { token_id: yesA, outcome: 'Yes' },
+            { token_id: noA, outcome: 'No' },
+          ],
+        },
+      },
+    });
+  });
+  expect(calls).toHaveLength(2);
+  expect(labelComboLeg({ legPositionId: noA, title: 'December 31', legStatus: 'OPEN' }, info.get(noA))).toMatchObject({
+    title: 'Will the launch happen by December 31?',
+    outcomeLabel: 'No',
+    legStatus: 'OPEN',
+  });
+  expect(labelComboLeg({ legPositionId: yesB, title: '', outcomeLabel: 'Yes' }, info.get(yesB))).toMatchObject({
+    title: 'Who wins the final?',
+    outcomeLabel: 'Indiana',
+    imageUrl: 'https://images.example/final.png',
+  });
+  expect(labelComboLeg({ legPositionId: yesB, imageUrl: 'https://images.example/leg.png' }, info.get(yesB)).imageUrl).toBe(
+    'https://images.example/leg.png',
+  );
+  expect(info.has(yesA)).toBe(false);
+});
+
+it('keeps combo positions readable on missing metadata without guessing outcomes', async () => {
+  const info = await comboLegInfo('https://md.example', [noA], async () => new Response('', { status: 503 }));
+  expect(info.size).toBe(0);
+  expect(labelComboLeg({ legPositionId: noA, title: '', slug: 'will-it-rain', outcomeLabel: '', outcome: 'No' })).toMatchObject({
+    title: 'will it rain',
+    outcomeLabel: 'No',
+  });
+  expect(labelComboLeg({ legPositionId: noA, title: '', outcome: '' })).toMatchObject({
+    title: 'Market unavailable',
+    outcomeLabel: 'Outcome unavailable',
+  });
 });

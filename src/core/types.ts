@@ -123,6 +123,7 @@ export interface Settings {
   slippageBps: number;
   apis: ApiSettings;
   hideZeroBalances: boolean;
+  preferGasSponsorship: boolean;
 }
 
 export type TxStatus = 'pending' | 'confirmed' | 'failed';

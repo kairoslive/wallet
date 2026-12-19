@@ -86,6 +86,7 @@ export const WALLET_METHODS = [
   'predictionFeeSettlement',
   'predictionHoldings',
   'predictionSetup',
+  'predictionSetupUnifiedHL',
   'predictionReconnectPolymarket',
   'predictionWalletPusd',
   'predictionRecoveryState',

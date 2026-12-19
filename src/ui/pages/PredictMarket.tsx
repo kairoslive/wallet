@@ -1,3 +1,5 @@
+import { venueName } from '../lib/venueName';
+import { SellReceipt } from '../components/SellReceipt';
 import { useOrderFills } from '../components/useOrderFills';
 import { OrderPulse, SlideOrder } from '../components/SlideOrder';
 import { MarketCoverage, MarketVenues } from '../components/ContractVenues';
@@ -5,7 +7,8 @@ import { linkedListing, linkSide } from '../../core/predictions/links';
 import { STAGING_BUILD } from '../../shared/build';
 import { AutoBridge } from '../components/AutoBridge';
 import { PositionTools } from '../components/PositionTools';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, useId } from 'react';
+import { createPortal } from 'react-dom';
 import { liquidityNotices, marketLimitPrice, walkBook, type LiquidityNotice } from '../../core/predictions/orderbook';
 import { buyLot, floorTo, planBuy, routeBounds, type RoutePlan, type RouteVenue } from '../../core/predictions/router';
 import {
@@ -21,14 +24,14 @@ import {
   type RoutedSellRequest,
 } from '../../core/predictions/execution';
 import { addFees, type EstimatedFee } from '../../core/predictions/fees';
-import { EstimatedFeeRows, FeeBlockedNotice, SorFeeEstimateRows } from '../components/PredictionFees';
+import { EstimatedFeeRows, FeeBlockedNotice, SorFeeEstimateRows, feeBrief, sorFeeBrief } from '../components/PredictionFees';
 import type { MarketDetail, ResolutionEvent, TimeInForce, TradingStatus } from '../../core/predictions/types';
 import { VENUE_INFO, type Venue } from '../../core/predictions/venues';
 import { describeResolution } from '../../core/predictions/resolution';
 import { api } from '../lib/api';
-import { navigate, useRoute } from '../lib/router';
+import { back, navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
-import { fetchQuery, setQueryData } from '../lib/query';
+import { fetchQuery, invalidate, setQueryData } from '../lib/query';
 import {
   invalidateAfterTrade,
   keys,
@@ -41,7 +44,7 @@ import {
   usePositions,
   useTradingStatus,
 } from '../lib/predictQueries';
-import { Button, ErrorNote, Field, Screen, Sheet, Spinner, TopBar } from '../components/ui';
+import { Button, ErrorNote, Field, Screen, Spinner, TopBar, neutralError } from '../components/ui';
 import { PriceChart, type ScrubPoint } from '../components/PriceChart';
 import { Icon } from '../components/Icon';
 import { OrderbookSheet } from '../components/OrderbookSheet';
@@ -65,9 +68,19 @@ type OrderKind = 'market' | 'limit';
 /** Market orders accept fills up to this far from the best price. */
 const MAX_SLIPPAGE = 0.05;
 
+/**
+ * Where the ticket is. `idle`: nothing priced. `quote`: an order is priced and can be slid.
+ * `attention`: a slide came back with something to read. `locked`: an order may be live, so the form
+ * waits for the user. `sending` and `done` replace the form with the order's status.
+ */
+type TicketStage = 'idle' | 'quote' | 'attention' | 'locked' | 'sending' | 'done';
+/** How long the amount rests before the order is priced. Pricing signs nothing. */
+const QUOTE_DELAY_MS = 350;
+/** A priced market order is offered for this long; after that the user asks for a new price. */
+const QUOTE_TTL_MS = 45_000;
+
 const fmtShares = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 const usd = (v: number) => `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const venueName = (v: Venue) => VENUE_INFO[v].name;
 const toneOf = (market: MarketDetail, name: string) =>
   name.toLowerCase() === 'no' || market.tokens.findIndex((t) => t.outcome === name) === 1 ? 'no' : 'yes';
 
@@ -82,6 +95,14 @@ export function PredictMarket() {
   const route = useRoute();
   const { account } = useWallet();
   return <MarketScreen key={JSON.stringify([account?.id, route.query.toString()])} />;
+}
+
+function CloseMarket() {
+  return (
+    <button className="icon-btn" aria-label="Close market" onClick={() => back('/predict')}>
+      <Icon name="close" />
+    </button>
+  );
 }
 
 function MarketScreen() {
@@ -100,9 +121,17 @@ function MarketScreen() {
   const [ticket, setTicket] = useState<{ side: Side; price?: number; amount?: string } | undefined>(() =>
     route.query.get('side') === 'sell' ? { side: 'sell' } : catalogToken ? { side: 'buy' } : undefined,
   );
+  const [stage, setStage] = useState<TicketStage>('idle');
+  const [ticketSide, setTicketSide] = useState<Side>(ticket?.side ?? 'buy');
   function startTicket(name: string, side: Side, price?: number, amount?: string) {
     setOutcome(name);
+    setTicketSide(side);
+    setStage('idle');
     setTicket({ side, price, amount });
+  }
+  function closeTicket() {
+    setStage('idle');
+    setTicket(undefined);
   }
   const accountId = account?.evmAddress ? account.id : undefined;
   const holdings = useAllHoldings(
@@ -113,7 +142,7 @@ function MarketScreen() {
   if (error && !market) {
     return (
       <Screen className="predictions prediction-detail">
-        <TopBar title="Predictions" />
+        <TopBar title={null} noBack right={<CloseMarket />} />
         <div className="screen-body">
           <ErrorNote error={error} />
         </div>
@@ -123,7 +152,7 @@ function MarketScreen() {
   if (!market) {
     return (
       <Screen className="predictions prediction-detail">
-        <TopBar title="Predictions" />
+        <TopBar title={null} noBack right={<CloseMarket />} />
         <div className="screen-body stack" style={{ gap: 14 }}>
           <div className="skeleton" style={{ height: 44, width: '80%' }} />
           <div className="skeleton" style={{ height: 36, width: 120 }} />
@@ -138,7 +167,7 @@ function MarketScreen() {
   if (catalogOutcomeIndex < 0) {
     return (
       <Screen className="predictions prediction-detail">
-        <TopBar title="Market" />
+        <TopBar title={null} noBack right={<CloseMarket />} />
         <div className="screen-body stack">
           <ErrorNote error="This venue no longer lists the selected outcome." />
           <Button variant="secondary" onClick={() => navigate('/predict/discover')}>
@@ -163,6 +192,12 @@ function MarketScreen() {
   const chartSide = venues.sides[outcomeIndex];
   // Across every venue: the best bid and the best ask, so the price is the market's, not one venue's.
   const livePrice = midpoint(chartSide?.bestBid?.price, chartSide?.bestAsk?.price) ?? market.tokens[outcomeIndex]?.price;
+  const settling = !!ticket && (stage === 'sending' || stage === 'done');
+  // One held outcome: its actions dock at the bottom. Several: each row carries its own.
+  const heldOne = heldSides.length === 1 ? heldSides[0] : undefined;
+  const heldShares = heldOne ? heldOn(heldOne, holdings).reduce((a, x) => a + x.shares, 0) : 0;
+  const tradeHeld = (name: string, side: Side, shares: number) =>
+    startTicket(name, side, undefined, side === 'sell' ? String(floorTo(shares, 0.01)) : undefined);
 
   return (
     <MarketCoverage.Provider
@@ -173,115 +208,116 @@ function MarketScreen() {
     >
       <Screen className="predictions prediction-detail">
         <TopBar
-          title={ticket ? 'Amount' : 'Predictions'}
-          onBack={ticket ? () => setTicket(undefined) : undefined}
+          title={!ticket ? null : settling ? 'Order status' : `${ticketSide === 'sell' ? 'Sell' : 'Buy'} ${outcome}`}
+          noBack={!ticket || stage === 'sending'}
+          onBack={ticket ? closeTicket : undefined}
           right={
-            <div className="row">
-              <span className="price-feed small muted" role="status">
-                <span className={`live-dot ${venues.feed}`} aria-hidden="true" />
-                {venues.feed === 'live'
-                  ? 'Live'
-                  : venues.feed === 'waiting'
-                    ? 'Delayed'
-                    : venues.feed === 'offline'
-                      ? 'Offline'
-                      : 'Connecting'}
-              </span>
-              <button
-                className="chip"
-                aria-label="Order book"
-                title="Order book"
-                onClick={() => setShowBook(true)}
-                data-testid="open-orderbook"
-              >
-                <Icon name="book" size={15} /> Order book
-              </button>
-            </div>
+            // An order in flight owns the screen: nothing here may swap the ticket under it.
+            settling ? undefined : (
+              <>
+                <button
+                  className="chip"
+                  aria-label="Order book"
+                  title="Order book"
+                  onClick={() => setShowBook(true)}
+                  data-testid="open-orderbook"
+                >
+                  <Icon name="book" size={15} /> <span className="chip-text">Order book</span>
+                </button>
+                {!ticket && <CloseMarket />}
+              </>
+            )
           }
         />
-        <div key={ticket ? 'ticket' : 'chart'} className={`screen-body market-screen ${ticket ? 'ticket-step' : ''}`}>
-          <div className="stack prediction-analysis">
-            <MarketHeader market={market} />
-            <ResolvedBanner market={market} />
-            {!ticket && <ChartSection market={market} livePrice={livePrice} outcomeIndex={outcomeIndex} />}
-            {!ticket && holdings && (
-              <YourPosition
-                market={market}
-                sides={venues.sides}
-                holdings={holdings}
-                onTrade={(name, side, shares) =>
-                  startTicket(name, side, undefined, side === 'sell' ? String(floorTo(shares, 0.01)) : undefined)
-                }
-              />
-            )}
-          </div>
-          {!ticket &&
-            market.status === 'open' &&
-            !heldSides.length &&
-            (accountId && !holdings ? (
-              <div className="small muted" role="status">
-                Checking positions…
+        {ticket ? (
+          <TradePanel
+            key={JSON.stringify([outcome, ticket])}
+            initial={ticket}
+            stage={stage}
+            onStage={setStage}
+            onSide={setTicketSide}
+            onFinish={closeTicket}
+            matched={matched}
+            listings={[...new Set(link?.markets.map((m) => m.venue))]}
+            checkingLinks={checkingLinks || !!linkError || missingMatch}
+            linkStatus={
+              checkingLinks
+                ? 'Checking linked venues…'
+                : linkError
+                  ? expectedMatch
+                    ? 'Could not load linked venues. Retrying automatically.'
+                    : 'Could not load linked venues. Reopen the market to retry.'
+                  : missingMatch
+                    ? 'Waiting for Kairos to verify this match. Retrying automatically.'
+                    : link?.markets.length
+                      ? 'Could not verify this outcome against the matched market.'
+                      : 'This market has no linked venues.'
+            }
+            market={market}
+            outcome={outcome}
+            sides={venues.sides}
+            feed={venues.feed}
+            holdings={holdings}
+          />
+        ) : (
+          <>
+            <div className="screen-body market-screen">
+              <div className="stack prediction-analysis">
+                <MarketHeader market={market} />
+                <ResolvedBanner market={market} />
+                <ChartSection market={market} livePrice={livePrice} outcomeIndex={outcomeIndex} />
+                {holdings && (
+                  <YourPosition market={market} sides={venues.sides} holdings={holdings} actions={!heldOne} onTrade={tradeHeld} />
+                )}
               </div>
-            ) : (
-              <div className="outcome-buttons ticket-outcomes">
-                {venues.sides.map((s) => (
-                  <button
-                    key={s.name}
-                    className={`outcome-btn ${toneOf(market, s.name)}`}
-                    onClick={() => startTicket(s.name, 'buy')}
-                  >
-                    <span className="ellipsis">{s.name}</span>
-                    <span className="outcome-price num">{cents(s.bestAsk?.allIn ?? market.tokens[s.index]?.price)}</span>
-                  </button>
-                ))}
+              <div className="stack prediction-extras">
+                {accountId && (
+                  <details className="ticket-tools">
+                    <summary>Position tools</summary>
+                    <PositionTools accountId={accountId} market={market} initialToken={market.tokens[outcomeIndex]?.tokenId} />
+                  </details>
+                )}
+                <About market={market} />
               </div>
-            ))}
-          {ticket && (
-            <TradePanel
-              key={JSON.stringify([outcome, ticket])}
-              initial={ticket}
-              onFinish={() => setTicket(undefined)}
-              matched={matched}
-              listings={[...new Set(link?.markets.map((m) => m.venue))]}
-              checkingLinks={checkingLinks || !!linkError || missingMatch}
-              linkStatus={
-                checkingLinks
-                  ? 'Checking linked venues…'
-                  : linkError
-                    ? expectedMatch
-                      ? 'Could not load linked venues. Retrying automatically.'
-                      : 'Could not load linked venues. Reopen the market to retry.'
-                    : missingMatch
-                      ? 'Waiting for Kairos to verify this match. Retrying automatically.'
-                      : link?.markets.length
-                        ? 'Could not verify this outcome against the matched market.'
-                        : 'This market has no linked venues.'
-              }
-              market={market}
-              outcome={outcome}
-              sides={venues.sides}
-              feed={venues.feed}
-              holdings={holdings}
-            />
-          )}
-          {!ticket && (
-            <div className="stack prediction-extras">
-              {accountId && (
-                <details className="ticket-tools">
-                  <summary>Position tools</summary>
-                  <PositionTools accountId={accountId} market={market} initialToken={market.tokens[outcomeIndex]?.tokenId} />
-                </details>
-              )}
-              <About market={market} />
             </div>
-          )}
-        </div>
+            {/* The next step stays under the thumb: pick a side, or act on what's held. */}
+            {market.status === 'open' && (
+              <div className="ticket-dock">
+                {heldOne ? (
+                  <div className="held-actions">
+                    <Button variant="secondary" onClick={() => tradeHeld(heldOne.name, 'buy', heldShares)}>
+                      Buy more
+                    </Button>
+                    <Button onClick={() => tradeHeld(heldOne.name, 'sell', heldShares)} data-testid="sell-held">
+                      Sell
+                    </Button>
+                  </div>
+                ) : heldSides.length ? null : accountId && !holdings ? (
+                  <div className="small muted dock-note" role="status">
+                    Checking positions…
+                  </div>
+                ) : (
+                  <div className="outcome-buttons ticket-outcomes">
+                    {venues.sides.map((s) => (
+                      <button
+                        key={s.name}
+                        className={`outcome-btn ${toneOf(market, s.name)}`}
+                        onClick={() => startTicket(s.name, 'buy')}
+                      >
+                        <span className="ellipsis">{s.name}</span>
+                        <span className="outcome-price num">{cents(s.bestAsk?.allIn ?? market.tokens[s.index]?.price)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
         {showBook && (
           <OrderbookSheet
-            market={market}
+            sides={venues.sides}
             initialOutcome={outcome}
-            book={venues.primaryBook}
-            feed={venues.sides[0]?.venues[0]?.feed ?? 'connecting'}
             onClose={() => setShowBook(false)}
             onPick={(p) => {
               startTicket(p.outcome, p.side, p.price);
@@ -321,6 +357,25 @@ function MarketHeader({ market }: { market: MarketDetail }) {
   );
 }
 
+/** The market and the contract being traded, kept above the ticket without taking the amount's room. */
+function TicketHeader({ market, outcome, price }: { market: MarketDetail; outcome: string; price?: number }) {
+  return (
+    <div className="ticket-head">
+      <Thumb image={market.image} title={market.title} />
+      <div style={{ minWidth: 0 }}>
+        <h2 className="market-title" data-testid="market-title">
+          {market.title}
+        </h2>
+        <div className="ticket-contract">
+          <span className={`outcome-pill ${toneOf(market, outcome)}`}>{outcome}</span>
+          <span className="num">{cents(price)}</span>
+          <MarketVenues />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ price and chart
 
 /** When the scrubbed point is, as precisely as the range needs. */
@@ -333,23 +388,28 @@ function scrubTime(t: number, hours: number): string {
 
 function ChartSection({ market, livePrice, outcomeIndex }: { market: MarketDetail; livePrice?: number; outcomeIndex: number }) {
   const [range, setRange] = useState<Range>(RANGES[3]);
-  const [mode, setMode] = useState<'line' | 'candles'>('line');
+  const [mode, setMode] = useState<'auto' | 'line' | 'candles'>('auto');
   const [scrub, setScrub] = useState<ScrubPoint>();
   useEffect(() => setScrub(undefined), [outcomeIndex]);
   const { data: history, error: historyError } = useHistory(market.marketId, range.hours, range.tf, {
     refreshMs: range.tf === 60 ? 60_000 : undefined,
     outcomeIndex,
   });
-  const { data: candles, error: candlesError } = useCandles(
-    mode === 'candles' ? market.marketId : undefined,
-    range.hours,
-    range.candleTf,
-    {
-      refreshMs: range.candleTf <= 300 ? 60_000 : undefined,
-      outcomeIndex,
-    },
-  );
-  const chartError = mode === 'candles' ? candlesError : historyError;
+  const {
+    data: candles,
+    error: candlesError,
+    reload: reloadCandles,
+  } = useCandles(mode !== 'line' ? market.marketId : undefined, range.hours, range.candleTf, {
+    refreshMs: range.candleTf <= 300 ? 60_000 : undefined,
+    outcomeIndex,
+  });
+  // Use trade coverage for the visible range, not all-time market volume.
+  const sparse = candles !== undefined && candles.length < (range.hours * 3600) / range.candleTf / 4;
+  const fallback =
+    mode !== 'line' && (!!candlesError || (candles !== undefined && candles.length < 2)) && (history?.length ?? 0) >= 2;
+  const showingCandles = mode !== 'line' && !fallback && !(mode === 'auto' && sparse && (history?.length ?? 0) >= 2);
+  useEffect(() => setScrub(undefined), [showingCandles]);
+  const chartError = showingCandles ? candlesError : historyError;
   const price = scrub?.price ?? livePrice ?? history?.at(-1)?.price;
   const base = history?.[0]?.price;
   const change = price !== undefined && base !== undefined && history && history.length > 1 ? price - base : undefined;
@@ -385,7 +445,7 @@ function ChartSection({ market, livePrice, outcomeIndex }: { market: MarketDetai
         <div className="price-chart price-chart-empty muted small" role="status">
           Chart unavailable. Try another time range.
         </div>
-      ) : mode === 'candles' ? (
+      ) : showingCandles ? (
         candles ? (
           <PriceChart key={range.key + 'candles' + outcomeIndex} points={[]} candles={candles} onScrub={setScrub} />
         ) : (
@@ -401,6 +461,7 @@ function ChartSection({ market, livePrice, outcomeIndex }: { market: MarketDetai
       ) : (
         <div className="skeleton price-chart" />
       )}
+      {fallback && <span className="small muted">Showing price history. Candles unavailable for this range.</span>}
       <div className="chart-controls">
         <div className="range-tabs" role="tablist" aria-label="Chart range">
           {RANGES.map((r) => (
@@ -420,16 +481,17 @@ function ChartSection({ market, livePrice, outcomeIndex }: { market: MarketDetai
         </div>
         <button
           className="icon-btn chart-mode"
-          aria-label={mode === 'line' ? 'Show candles' : 'Show line'}
-          title={mode === 'line' ? 'Candles' : 'Line'}
-          aria-pressed={mode === 'candles'}
+          aria-label={showingCandles ? 'Show line' : 'Show candles'}
+          title={showingCandles ? 'Line' : 'Candles'}
+          aria-pressed={showingCandles}
           onClick={() => {
             setScrub(undefined);
-            setMode(mode === 'line' ? 'candles' : 'line');
+            if (fallback) void reloadCandles();
+            else setMode(showingCandles ? 'line' : 'candles');
           }}
           data-testid="chart-mode"
         >
-          <Icon name={mode === 'line' ? 'candles' : 'chart'} size={18} />
+          <Icon name={showingCandles ? 'chart' : 'candles'} size={18} />
         </button>
       </div>
     </div>
@@ -478,11 +540,14 @@ function YourPosition({
   market,
   sides,
   holdings,
+  actions,
   onTrade,
 }: {
   market: MarketDetail;
   sides: MarketSide[];
   holdings: Record<string, Record<string, number>>;
+  /** Whether each row carries its own Buy more and Sell; a single position's are docked instead. */
+  actions: boolean;
   onTrade: (outcome: string, side: Side, shares: number) => void;
 }) {
   const { account } = useWallet();
@@ -535,7 +600,7 @@ function YourPosition({
               )}
             </div>
           </div>
-          {market.status === 'open' && (
+          {actions && market.status === 'open' && (
             <div className="held-actions">
               <Button variant="secondary" onClick={() => onTrade(s.name, 'buy', shares)}>
                 Buy more
@@ -595,6 +660,131 @@ function routeVenues(side: MarketSide, status: TradingStatus | undefined): Route
   });
 }
 
+function SellSize({
+  outcome,
+  available,
+  step,
+  amount,
+  onAmount,
+}: {
+  outcome: string;
+  available: number;
+  step: number;
+  amount: string;
+  onAmount: (value: string) => void;
+}) {
+  // Keep the chosen target through lot rounding, but never resize an order on a balance refresh.
+  const [selection, setSelection] = useState<{ percent: number; amount: string; available: number; step: number }>();
+  const max = floorTo(available, step);
+  if (!(max > 0)) return null;
+  const entered = Number(amount) || 0;
+  const percent =
+    selection?.amount === amount && selection.available === available && selection.step === step
+      ? selection.percent
+      : entered >= max
+        ? 100
+        : Math.min(99, Math.max(0, Math.round((entered / max) * 100)));
+  function choose(value: number) {
+    const percent = Math.max(0, Math.min(100, value));
+    const shares = floorTo((max * percent) / 100, step);
+    const amount = shares > 0 ? String(shares) : '';
+    setSelection({ percent, amount, available, step });
+    onAmount(amount);
+  }
+  return (
+    <div className="sell-size">
+      <div className="sell-sizing-caption amount-sub small muted num">
+        You hold {fmtShares(available)} {outcome} · <span>{percent}% selected</span>
+      </div>
+      <div className="sell-range">
+        <div className="sell-track" aria-hidden="true">
+          <div className="sell-fill" style={{ width: percent + '%' }} />
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={percent}
+          aria-label="Percentage to sell"
+          aria-valuetext={percent + '%'}
+          onChange={(e) => choose(Math.round(Number(e.target.value) / 10) * 10)}
+          onKeyDown={(e) => {
+            const right = e.key === 'ArrowRight' || e.key === 'ArrowUp';
+            if (!right && e.key !== 'ArrowLeft' && e.key !== 'ArrowDown') return;
+            e.preventDefault();
+            choose((right ? Math.floor(percent / 10) + 1 : Math.ceil(percent / 10) - 1) * 10);
+          }}
+        />
+      </div>
+      <div className="quick-amounts">
+        {[25, 50, 75, 100].map((n) => (
+          <button type="button" key={n} aria-pressed={n === percent} onClick={() => choose(n)}>
+            {n}%
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const bookCents = (price: number) => String(Number((price * 100).toFixed(6)));
+const bookSize = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+
+function LimitBook({ listing, price, onPick }: { listing: SideVenue; price: number; onPick: (value: string) => void }) {
+  const book = listing.feed === 'live' ? listing.book : undefined;
+  const venue = venueName(listing.venue);
+  if (!book || (!book.bids.length && !book.asks.length)) {
+    return (
+      <div className="muted small">
+        {venue} · {book ? 'No bids or asks' : listing.feed === 'connecting' ? 'Loading order book…' : 'Order book unavailable'}
+      </div>
+    );
+  }
+  const { bids, asks } = book;
+  let maxSize = 0;
+  for (const levels of [bids, asks]) {
+    for (const level of levels) maxSize = Math.max(maxSize, level.size);
+  }
+  const column = (side: 'Bid' | 'Ask', levels: typeof bids) => (
+    <div className={side === 'Bid' ? 'limit-bids' : 'limit-asks'}>
+      <div className="limit-book-label">
+        <span>Shares</span>
+        <span>{side}</span>
+      </div>
+      {!levels.length && <div className="muted small">No {side.toLowerCase()}s</div>}
+      {levels.map(({ price: level, size }) => {
+        const cents = bookCents(level);
+        return (
+          <button
+            type="button"
+            key={level}
+            aria-label={side + ' ' + cents + '¢, ' + fmtShares(size) + ' shares'}
+            aria-pressed={price === level}
+            onClick={() => onPick(cents)}
+          >
+            <span className="limit-depth" style={{ width: (size / maxSize) * 100 + '%' }} />
+            <span className="limit-size">{size < 0.01 ? '<0.01' : size < 1000 ? fmtShares(size) : bookSize.format(size)}</span>
+            <span>{cents}¢</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+  return (
+    <section className="limit-book" aria-label={venue + ' limit order book'}>
+      <div className="limit-book-header">
+        <span>{venue}</span>
+        {asks[0] && bids[0] && <span>{bookCents(asks[0].price - bids[0].price)}¢ spread</span>}
+      </div>
+      <div className="limit-book-scroll" key={listing.tokenId}>
+        {column('Bid', bids)}
+        {column('Ask', asks)}
+      </div>
+    </section>
+  );
+}
+
 function TradePanel({
   matched,
   listings,
@@ -606,6 +796,9 @@ function TradePanel({
   holdings,
   outcome,
   initial,
+  stage,
+  onStage,
+  onSide,
   onFinish,
 }: {
   matched: boolean;
@@ -618,6 +811,9 @@ function TradePanel({
   holdings?: Record<string, Record<string, number>>;
   outcome: string;
   initial: { side: Side; price?: number; amount?: string };
+  stage: TicketStage;
+  onStage: (stage: TicketStage) => void;
+  onSide: (side: Side) => void;
   onFinish: () => void;
 }) {
   const { account } = useWallet();
@@ -630,10 +826,22 @@ function TradePanel({
   const [priceCents, setPriceCents] = useState('');
   // Live books and holdings can change during review or after a fill. Keep the reviewed
   // route mounted through the result, even if selling emptied the position.
-  const [review, setReview] = useState<{ linked: boolean; plan: typeof plan; sellLegs: typeof sellLegs }>();
+  const [review, setReview] = useState<{
+    key: string;
+    at: number;
+    linked: boolean;
+    plan: typeof plan;
+    sellLegs: typeof sellLegs;
+  }>();
+  /** Inputs the user asked a price for, where pricing waits for a tap. */
+  const [asked, setAsked] = useState<string>();
+  /** Inputs whose market price aged out before a slide. */
+  const [lapsed, setLapsed] = useState<string>();
+  const [dock, setDock] = useState<HTMLElement | null>(null);
+  const amountRef = useRef<HTMLInputElement>(null);
+  useEffect(() => amountRef.current?.focus({ preventScroll: true }), []);
   const [venueOpen, setVenueOpen] = useState<Venue>();
   const [polymarketSetupNeeded, setPolymarketSetupNeeded] = useState(false);
-  const [showRoute, setShowRoute] = useState(false);
   const [buySlippage, setBuySlippage] = useState(5);
   // A review belongs to the account that opened it.
   useEffect(() => {
@@ -805,7 +1013,6 @@ function TradePanel({
   const ticketKey = JSON.stringify([accountId, market.marketId, outcome]);
   const smartBuy = STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && (listings.length > 0 || checkingLinks);
   const useFunded = smartBuy && localOnly !== ticketKey;
-  const legCount = shown?.legs.filter((leg) => leg.shares > 0).length ?? 0;
   const sellProceeds = sellLegs?.reduce((s, l) => s + l.proceeds, 0) ?? 0;
   const sellShares = sellLegs?.reduce((s, l) => s + l.shares, 0) ?? 0;
   const ready =
@@ -816,277 +1023,448 @@ function TradePanel({
     (kind === 'limit' ? limitShares > 0 : side === 'buy' ? !!plan?.legs.length : !!sellLegs?.length);
   const quick = side === 'buy' ? [5, 20, 100] : [];
 
-  return (
-    <div className="trade stack">
-      <div className="row" style={{ justifyContent: 'space-between' }}>
-        <div className="wallet-switch" role="tablist" aria-label="Side">
-          {(['buy', 'sell'] as const).map((s) => (
-            <button
-              key={s}
-              role="tab"
-              aria-selected={side === s}
-              className={side === s ? 'active' : ''}
-              onClick={() => {
-                // Buy amounts are dollars and sell amounts are shares; don't carry one over as the other.
-                if (s !== side) setAmount('');
-                setSide(s);
-              }}
-            >
-              {s === 'buy' ? 'Buy' : 'Sell'}
-            </button>
+  // ---- the order the slide signs: priced once the inputs rest, frozen until they change
+  const inputsKey = JSON.stringify([
+    account?.id,
+    side,
+    kind,
+    outcome,
+    amt,
+    kind === 'limit' ? [limitPrice, tif] : side === 'buy' ? buySlippage : 0,
+  ]);
+  const latest = useRef({ linked, plan, sellLegs });
+  latest.current = { linked, plan, sellLegs };
+  // An order that was slid stays on screen until the user moves on, whatever the books do.
+  const held = stage === 'locked' || stage === 'sending' || stage === 'done';
+  const current =
+    review && (held || (review.key === inputsKey && (ready || stage === 'attention'))) && !useFunded ? review : undefined;
+  const quotable = ready && !useFunded;
+  // Staging settles owed routing fees by itself when a route is refused for them, so a matched
+  // market order is priced on a tap there, never by typing.
+  const tapToQuote = STAGING_BUILD && kind === 'market' && linked;
+  const awaitsTap = quotable && !current && (lapsed === inputsKey || (tapToQuote && asked !== inputsKey));
+  useEffect(() => {
+    if (held || current || !quotable || awaitsTap) return;
+    const timer = setTimeout(() => {
+      // A tap prices the order once: if that price goes away, the next one is asked for again.
+      setAsked(undefined);
+      setReview({ key: inputsKey, at: Date.now(), ...latest.current });
+    }, QUOTE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [held, current, quotable, awaitsTap, inputsKey]);
+  // Books move: a market price nobody slid is asked for again rather than left under the thumb.
+  useEffect(() => {
+    if (!current || kind !== 'market' || stage !== 'quote') return;
+    const timer = setTimeout(
+      () => {
+        setLapsed(current.key);
+        setReview(undefined);
+      },
+      Math.max(0, current.at + QUOTE_TTL_MS - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [current, kind, stage]);
+  const requote = () => {
+    setLapsed(undefined);
+    setAsked(inputsKey);
+    setReview(undefined);
+  };
+
+  const entry = stage !== 'sending' && stage !== 'done';
+  const tone = toneOf(market, outcome);
+  const spendable = kind === 'market' ? buyingPower : primaryBalance;
+  const digits = (amount || '0').length;
+  const quoted =
+    side === 'buy' ? (sideData?.bestAsk?.allIn ?? market.tokens[sideData?.index ?? 0]?.price) : sideData?.bestBid?.price;
+
+  // The estimate updates in place as the books move; the priced order takes its place once it's ready.
+  const estimate =
+    !(amt > 0) || problem
+      ? undefined
+      : side === 'buy' && kind === 'market' && shown && shown.legs.length > 0
+        ? {
+            label: `Pays if ${outcome} wins`,
+            value: usd(shown.shares),
+            sub: `${fmtShares(shown.shares)} shares · avg ${cents(shown.avgPrice)} incl. fees · cost ${usd(shown.spend)}`,
+          }
+        : side === 'sell' && kind === 'market' && sellLegs && sellLegs.length > 0
+          ? {
+              label: 'You receive',
+              value: usd(sellProceeds),
+              sub: `${fmtShares(sellShares)} shares · avg ${cents(sellShares ? sellProceeds / sellShares : undefined)}`,
+            }
+          : kind === 'limit' && limitShares > 0
+            ? {
+                label: side === 'buy' ? `Pays if ${outcome} wins` : 'You receive',
+                value: usd(side === 'buy' ? limitShares : limitShares * limitPrice),
+                sub: `${fmtShares(limitShares)} shares at ${cents(limitPrice)}${side === 'buy' ? ` · cost ${usd(limitShares * limitPrice)}` : ''}`,
+              }
+            : undefined;
+  const routeTools = side === 'buy' && kind === 'market' && linked && shown && shown.legs.length > 0 && (
+    <div className="route-tools">
+      <label className="route-slippage small muted">
+        Max price movement from best offer
+        <select className="select" value={buySlippage} onChange={(e) => setBuySlippage(Number(e.target.value))}>
+          {[1, 3, 5, 10].map((value) => (
+            <option key={value} value={value}>
+              {value}¢
+            </option>
           ))}
-        </div>
-        <select
-          className="select-pill"
-          value={kind}
-          onChange={(e) => setKind(e.target.value as OrderKind)}
-          aria-label="Order type"
-        >
-          <option value="market">Market</option>
-          <option value="limit">Limit</option>
         </select>
-      </div>
+      </label>
+      {single && plan && plan.shares - single.shares >= 0.01 && (
+        <span className="small pos">Local estimate · +{fmtShares(plan.shares - single.shares)} shares vs. one venue</span>
+      )}
+    </div>
+  );
 
-      <div className="ticket-contract">
-        <span className={`outcome-pill ${toneOf(market, outcome)}`}>{outcome}</span>
-        <span className="num">
-          {cents(
-            side === 'buy' ? (sideData?.bestAsk?.allIn ?? market.tokens[sideData?.index ?? 0]?.price) : sideData?.bestBid?.price,
-          )}
-        </span>
-      </div>
+  // What the dock says while there's nothing to slide yet. Waiting on prices isn't a fault.
+  const pending = !!problem && problem.startsWith('Getting live prices');
+  const fixVenue = notReady && notReady === venueProblem && fixable;
+  const waiting = !(amt > 0)
+    ? side === 'buy'
+      ? 'Enter an amount'
+      : 'Enter the shares to sell'
+    : problem
+      ? undefined
+      : kind === 'limit' && !(limitShares > 0)
+        ? 'Enter a limit price'
+        : quotable
+          ? 'Checking price and fees…'
+          : 'Waiting for a price…';
+  const host = {
+    dock,
+    tone,
+    onStage,
+    onClose: () => setReview(undefined),
+    onDone: onFinish,
+    onPolymarketSetup: openPolymarketSetup,
+    onHLSetup: status?.venues?.hyperliquid ? () => setVenueOpen('hyperliquid') : undefined,
+  };
 
-      <div>
-        <div className="row small" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-          <label htmlFor="trade-amount" className="muted" style={{ fontWeight: 550 }}>
-            {side === 'buy' ? 'Amount' : 'Shares'}
-          </label>
-          {side === 'buy' && status && (
-            <span className="muted num">
-              {kind === 'market' ? `Buying power ${usd(buyingPower)}` : `Available ${usd(primaryBalance)}`}
-            </span>
-          )}
-          {side === 'sell' && heldTotal > 0 && (
-            <span className="muted num">
-              You hold {fmtShares(heldTotal)} {outcome}
-            </span>
-          )}
-        </div>
-        <div className="amount-input">
-          {side === 'buy' && <span className="amount-prefix">$</span>}
-          <input
-            id="trade-amount"
-            className="num"
-            inputMode="decimal"
-            placeholder="0"
-            autoComplete="off"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
-          />
-        </div>
-        {side === 'buy' ? (
-          <div className="quick-amounts">
-            {quick.map((q) => (
-              <button
-                key={q}
-                type="button"
-                onClick={() => setAmount(String(Math.round(((Number(amount) || 0) + q) * 100) / 100))}
+  return (
+    <>
+      <div className={`screen-body market-screen ${entry ? 'ticket-step' : 'ticket-status'}`}>
+        <TicketHeader market={market} outcome={outcome} price={quoted} />
+        <ResolvedBanner market={market} />
+        <div className="trade stack">
+          <div className="ticket-form stack" hidden={!entry} inert={stage === 'locked'}>
+            <div className="ticket-mode">
+              <div className="wallet-switch" role="tablist" aria-label="Side">
+                {(['buy', 'sell'] as const).map((s) => (
+                  <button
+                    key={s}
+                    role="tab"
+                    aria-selected={side === s}
+                    className={side === s ? 'active' : ''}
+                    onClick={() => {
+                      // Buy amounts are dollars and sell amounts are shares; don't carry one over as the other.
+                      if (s !== side) setAmount('');
+                      setSide(s);
+                      onSide(s);
+                    }}
+                  >
+                    {s === 'buy' ? 'Buy' : 'Sell'}
+                  </button>
+                ))}
+              </div>
+              <select
+                className="select-pill"
+                value={kind}
+                onChange={(e) => setKind(e.target.value as OrderKind)}
+                aria-label="Order type"
               >
-                +${q}
-              </button>
-            ))}
-            <button
-              type="button"
-              disabled={!((kind === 'market' ? buyingPower : primaryBalance) > 0)}
-              onClick={() => setAmount(String(floorTo(kind === 'market' ? buyingPower : primaryBalance, 0.01)))}
-            >
-              Max
-            </button>
-          </div>
-        ) : (
-          heldTotal > 0 && (
-            <div className="quick-amounts">
-              {[0.25, 0.5, 1].map((f) => (
-                <button key={f} type="button" onClick={() => setAmount(String(floorTo(heldTotal * f, 0.01)))}>
-                  {f === 1 ? 'Max' : `${f * 100}%`}
-                </button>
-              ))}
+                <option value="market">Market</option>
+                <option value="limit">Limit</option>
+              </select>
             </div>
-          )
-        )}
-      </div>
 
-      {kind === 'limit' && (
-        <div className="prediction-limit">
-          <Field label="Limit price (¢)" htmlFor="trade-price">
-            <input
-              id="trade-price"
-              className="input num"
-              inputMode="decimal"
-              value={priceCents}
-              onChange={(e) => setPriceCents(e.target.value.replace(/[^0-9.]/g, ''))}
-            />
-          </Field>
-          <Field label="Until">
-            <select
-              className="select"
-              value={tif}
-              onChange={(e) => setTif(e.target.value as TimeInForce)}
-              aria-label="Time in force"
-            >
-              <option value="GTC">{market.venue === 'predictfun' ? 'Cancelled, max 1 day' : 'Cancelled'}</option>
-              {market.venue === 'hyperliquid' ? (
-                <option value="FAK">Fill now, cancel the rest</option>
-              ) : (
-                <option value="FOK">Fill now or cancel</option>
+            <div className="ticket-amount">
+              <label htmlFor="trade-amount" className="label">
+                {side === 'buy' ? 'Amount' : 'Shares'}
+              </label>
+              {/* The whole line is the field: a tap anywhere on it starts typing. */}
+              <div
+                className={`amount-hero ${digits > 9 ? 's' : digits > 6 ? 'm' : ''}`}
+                onClick={() => amountRef.current?.focus()}
+              >
+                {side === 'buy' && (
+                  <span className="amount-unit" aria-hidden="true">
+                    $
+                  </span>
+                )}
+                <span className="amount-fit num" data-value={amount || '0'}>
+                  <input
+                    ref={amountRef}
+                    id="trade-amount"
+                    className="num"
+                    inputMode="decimal"
+                    placeholder="0"
+                    autoComplete="off"
+                    size={1}
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
+                  />
+                </span>
+              </div>
+              {side === 'buy' && (
+                <div className="amount-sub small muted num">
+                  {status ? (kind === 'market' ? `Buying power ${usd(buyingPower)}` : `Available ${usd(primaryBalance)}`) : ' '}
+                </div>
               )}
-            </select>
-          </Field>
-        </div>
-      )}
-
-      {STAGING_BUILD && kind === 'market' && (linked || checkingLinks || listings.length > 0) && (
-        <div>
-          <MarketVenues />
-          {!linked && !useFunded && <div className="small muted">{linkStatus}</div>}
-        </div>
-      )}
-      {smartBuy && (
-        <div className="wallet-switch row" aria-label="Market buy routing">
-          <button type="button" aria-pressed={!!useFunded} onClick={() => setLocalOnly(undefined)}>
-            Auto-bridge
-          </button>
-          <button type="button" aria-pressed={!useFunded} onClick={() => setLocalOnly(ticketKey)}>
-            Prefunded only
-          </button>
-        </div>
-      )}
-      {useFunded && accountId ? (
-        <AutoBridge
-          key={ticketKey}
-          accountId={accountId}
-          marketId={market.marketId}
-          title={market.title}
-          outcome={outcome}
-          ticket={{ amount, venues: rvs, listings, status }}
-          unavailable={market.status !== 'open' ? 'This market is closed.' : linked ? undefined : linkStatus}
-        />
-      ) : (
-        <>
-          {/* The estimate updates in place as the books move; nothing jumps. */}
-          {amt > 0 && !problem && (
-            <div className="trade-summary" data-testid="trade-summary">
-              {side === 'buy' && kind === 'market' && shown && shown.legs.length > 0 && (
-                <>
-                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <span>Pays if {outcome} wins</span>
-                    <span className="trade-win num">{usd(shown.shares)}</span>
-                  </div>
-                  <div className="small muted num">
-                    {fmtShares(shown.shares)} shares · avg {cents(shown.avgPrice)} incl. fees · cost {usd(shown.spend)}
-                  </div>
-                  {linked && (
+              {side === 'buy' ? (
+                <div className="quick-amounts">
+                  {quick.map((q) => (
                     <button
+                      key={q}
                       type="button"
-                      className="route-chip"
-                      onClick={() => setShowRoute(!showRoute)}
-                      aria-expanded={showRoute}
-                      data-testid="route-chip"
+                      onClick={() => setAmount(String(Math.round(((Number(amount) || 0) + q) * 100) / 100))}
                     >
-                      <Icon name="route" size={14} />
-                      {legCount > 1 ? `Best price across ${legCount} markets` : 'Routing & price limits'}
-                      {single && plan && plan.shares - single.shares >= 0.01 && (
-                        <span className="pos"> · +{fmtShares(plan.shares - single.shares)} shares</span>
-                      )}
+                      +${q}
                     </button>
-                  )}
-                  {showRoute && (
-                    <>
-                      <RouteBreakdown plan={shown} />
-                      <label className="route-slippage small muted">
-                        Max price movement from best offer
-                        <select className="select" value={buySlippage} onChange={(e) => setBuySlippage(Number(e.target.value))}>
-                          {[1, 3, 5, 10].map((value) => (
-                            <option key={value} value={value}>
-                              {value}¢
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </>
-                  )}
-                </>
-              )}
-              {side === 'sell' && kind === 'market' && sellLegs && sellLegs.length > 0 && (
-                <>
-                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <span>You receive</span>
-                    <span className="trade-win num">{usd(sellProceeds)}</span>
-                  </div>
-                  <div className="small muted num">
-                    {fmtShares(sellShares)} shares · avg {cents(sellShares ? sellProceeds / sellShares : undefined)}
-                  </div>
-                </>
-              )}
-              {kind === 'limit' && limitShares > 0 && (
-                <>
-                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <span>{side === 'buy' ? `Pays if ${outcome} wins` : 'You receive'}</span>
-                    <span className="trade-win num">{usd(side === 'buy' ? limitShares : limitShares * limitPrice)}</span>
-                  </div>
-                  <div className="small muted num">
-                    {fmtShares(limitShares)} shares at {cents(limitPrice)}
-                    {side === 'buy' ? ` · cost ${usd(limitShares * limitPrice)}` : ''}
-                  </div>
-                </>
+                  ))}
+                  <button type="button" disabled={!(spendable > 0)} onClick={() => setAmount(String(floorTo(spendable, 0.01)))}>
+                    Max
+                  </button>
+                </div>
+              ) : (
+                <SellSize
+                  outcome={outcome}
+                  available={kind === 'limit' ? primaryHeld : heldTotal}
+                  step={
+                    (
+                      kind === 'limit'
+                        ? market.venue === 'hyperliquid'
+                        : sideData && heldOn(sideData, holdings).every((x) => x.v.venue === 'hyperliquid')
+                    )
+                      ? 1
+                      : 0.01
+                  }
+                  amount={amount}
+                  onAmount={setAmount}
+                />
               )}
             </div>
-          )}
-          <LiquidityNotices notices={notices} />
-          {problem && amount && <div className="small neg">{problem}</div>}
-          {needsFunds && (
-            <div className="notice">
-              Add funds to buy at {cents(quote!.avgPrice)}.{' '}
-              <button
-                className="link-btn"
-                onClick={() => setVenueOpen(quote?.legs.find((l) => l.shares > 0)?.venue ?? market.venue)}
-              >
-                Add funds
-              </button>
-            </div>
-          )}
-          {notReady ? (
-            <div className="notice">
-              {notReady}{' '}
-              {notReady === venueProblem && fixable && (
-                <button className="link-btn" onClick={() => setVenueOpen(market.venue)}>
-                  {primaryVs?.next === 'setup' ? 'Set up' : 'Add funds'}
+
+            {kind === 'limit' && (
+              <div className="prediction-limit">
+                <Field label="Limit price (¢)" htmlFor="trade-price">
+                  <input
+                    id="trade-price"
+                    className="input num"
+                    inputMode="decimal"
+                    value={priceCents}
+                    onChange={(e) => setPriceCents(e.target.value.replace(/[^0-9.]/g, ''))}
+                  />
+                </Field>
+                <Field label="Until">
+                  <select
+                    className="select"
+                    value={tif}
+                    onChange={(e) => setTif(e.target.value as TimeInForce)}
+                    aria-label="Time in force"
+                  >
+                    <option value="GTC">{market.venue === 'predictfun' ? 'Cancelled, max 1 day' : 'Cancelled'}</option>
+                    {market.venue === 'hyperliquid' ? (
+                      <option value="FAK">Fill now, cancel the rest</option>
+                    ) : (
+                      <option value="FOK">Fill now or cancel</option>
+                    )}
+                  </select>
+                </Field>
+              </div>
+            )}
+
+            {kind === 'limit' && primary && <LimitBook listing={primary} price={limitPrice} onPick={setPriceCents} />}
+
+            {STAGING_BUILD && kind === 'market' && (linked || checkingLinks || listings.length > 0) && (
+              <div>
+                <MarketVenues />
+                {!linked && !useFunded && <div className="small muted">{linkStatus}</div>}
+              </div>
+            )}
+            {smartBuy && (
+              <div className="wallet-switch row" aria-label="Market buy routing">
+                <button type="button" aria-pressed={!!useFunded} onClick={() => setLocalOnly(undefined)}>
+                  Auto-bridge
                 </button>
-              )}
-            </div>
+                <button type="button" aria-pressed={!useFunded} onClick={() => setLocalOnly(ticketKey)}>
+                  Prefunded only
+                </button>
+              </div>
+            )}
+          </div>
+
+          {entry && useFunded && accountId ? (
+            <AutoBridge
+              key={ticketKey}
+              accountId={accountId}
+              marketId={market.marketId}
+              title={market.title}
+              outcome={outcome}
+              ticket={{ amount, venues: rvs, listings, status }}
+              unavailable={market.status !== 'open' ? 'This market is closed.' : linked ? undefined : linkStatus}
+            />
           ) : (
+            entry && (
+              <>
+                {!current && estimate && (!quotable || awaitsTap) && (
+                  <div className="order-review" data-testid="trade-summary">
+                    <OrderTotal {...estimate} />
+                    {routeTools}
+                  </div>
+                )}
+                <LiquidityNotices notices={notices} />
+                {needsFunds && <div className="notice">Add funds to buy at {cents(quote!.avgPrice)}.</div>}
+                {notReady && <div className="notice">{notReady}</div>}
+                {STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && !smartBuy && (
+                  <div className="small muted">Auto-bridge unavailable. {linkStatus}</div>
+                )}
+              </>
+            )
+          )}
+
+          {current && account && side === 'buy' && kind === 'market' && current.plan && (
+            <RouteSheet
+              key={current.key}
+              {...host}
+              accountId={account.id}
+              outcome={outcome}
+              plan={current.plan}
+              slippageCents={buySlippage}
+              budget={amt}
+              linked={current.linked}
+              tools={routeTools}
+              setupVenues={current.plan.legs
+                .filter((l) => l.shares > 0 && l.venue !== 'polymarket' && venueStatus(status, l.venue)?.next === 'setup')
+                .map((l) => l.venue)}
+              market={market}
+            />
+          )}
+          {current &&
+            account &&
+            side === 'sell' &&
+            kind === 'market' &&
+            current.linked &&
+            current.sellLegs &&
+            current.sellLegs.length > 0 && (
+              <RoutedSellSheet
+                key={current.key}
+                {...host}
+                accountId={account.id}
+                market={market}
+                outcome={outcome}
+                orders={current.sellLegs.map((l) => ({
+                  key: l.v.key,
+                  venue: l.v.venue,
+                  outcome: l.v.outcome,
+                  side: 'sell' as const,
+                  price: l.limit,
+                  size: l.shares,
+                  timeInForce: 'FAK' as TimeInForce,
+                  avg: l.avg,
+                }))}
+                setupVenues={[
+                  ...new Set(
+                    current.sellLegs
+                      .map((l) => l.v.venue)
+                      .filter((v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup'),
+                  ),
+                ]}
+              />
+            )}
+          {current &&
+            account &&
+            ((side === 'sell' && (kind === 'limit' || !current.linked)) || (side === 'buy' && kind === 'limit')) && (
+              <OrderSheet
+                key={current.key}
+                {...host}
+                accountId={account.id}
+                market={market}
+                orders={
+                  kind === 'limit'
+                    ? [
+                        {
+                          key: market.marketId,
+                          venue: market.venue,
+                          outcome: primary?.outcome ?? outcome,
+                          side,
+                          price: limitPrice,
+                          size: limitShares,
+                          timeInForce: tif,
+                        },
+                      ]
+                    : (current.sellLegs ?? []).map((l) => ({
+                        key: l.v.key,
+                        venue: l.v.venue,
+                        outcome: l.v.outcome,
+                        side,
+                        price: l.limit,
+                        size: l.shares,
+                        timeInForce: 'FAK' as TimeInForce,
+                        avg: l.avg,
+                      }))
+                }
+                kind={kind}
+                outcome={outcome}
+                setupVenues={[
+                  ...new Set(
+                    (kind === 'limit' ? [market.venue] : (current.sellLegs ?? []).map((l) => l.v.venue)).filter(
+                      (v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup',
+                    ),
+                  ),
+                ]}
+              />
+            )}
+        </div>
+      </div>
+
+      {/* Docked under the form: the one line that says what a slide does, then the slide. */}
+      <div className="ticket-dock">
+        <div className="dock-slot" ref={setDock} />
+        {entry &&
+          !current &&
+          !useFunded &&
+          (notReady ? (
+            fixVenue && (
+              <Button variant="secondary" block onClick={() => setVenueOpen(market.venue)}>
+                {primaryVs?.next === 'setup' ? 'Set up' : 'Add funds'}
+              </Button>
+            )
+          ) : needsFunds ? (
             <Button
-              variant="dark"
+              variant="secondary"
               block
-              className={`trade-cta ${toneOf(market, outcome)}`}
-              disabled={!ready}
-              onClick={() => setReview({ linked, plan, sellLegs })}
-              data-testid="review-order"
+              onClick={() => setVenueOpen(quote?.legs.find((l) => l.shares > 0)?.venue ?? market.venue)}
             >
-              Review {side} · {outcome}
+              Add funds
             </Button>
-          )}
-          {STAGING_BUILD && accountId && side === 'buy' && kind === 'market' && !smartBuy && (
-            <div className="small muted">Auto-bridge unavailable. {linkStatus}</div>
-          )}
-        </>
-      )}
+          ) : awaitsTap ? (
+            <>
+              <DockLine>{lapsed === inputsKey ? 'This price is out of date.' : 'Check the live route and fees first.'}</DockLine>
+              <Button variant="secondary" block onClick={requote} data-testid="quote-order">
+                {lapsed === inputsKey ? 'Refresh price' : 'Check price'}
+              </Button>
+            </>
+          ) : (
+            <>
+              <DockLine tone={problem && !pending ? 'neg' : undefined} busy={pending || (!problem && quotable)}>
+                {problem ?? waiting}
+              </DockLine>
+              <SlideOrder action={side} tone={tone} disabled onSubmit={async () => undefined} />
+            </>
+          ))}
+      </div>
+
       {venueOpen && account && status && (
         <VenueSheet
           venue={venueOpen}
           status={status}
           accountId={account.id}
-          onChange={async () => void (await reload())}
+          onChange={async () => {
+            await reload();
+            if (venueOpen === 'hyperliquid' && review) requote();
+          }}
           requireSetup={venueOpen === 'polymarket' && polymarketSetupNeeded}
           onClose={() => {
             setVenueOpen(undefined);
@@ -1094,123 +1472,217 @@ function TradePanel({
           }}
         />
       )}
-      {review && account && side === 'buy' && kind === 'market' && review.plan && (
-        <RouteSheet
-          accountId={account.id}
-          market={market}
-          outcome={outcome}
-          plan={review.plan}
-          slippageCents={buySlippage}
-          budget={amt}
-          linked={review.linked}
-          setupVenues={review.plan.legs
-            .filter((l) => l.shares > 0 && l.venue !== 'polymarket' && venueStatus(status, l.venue)?.next === 'setup')
-            .map((l) => l.venue)}
-          onClose={() => setReview(undefined)}
-          onDone={onFinish}
-          onPolymarketSetup={openPolymarketSetup}
-        />
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ the order, inline
+
+function HLRouteNotice({ notes, legs, onReview }: { notes?: string[]; legs: { venue: Venue }[]; onReview?: () => void }) {
+  // An absent leg alone says nothing about account mode, price or available liquidity.
+  if (legs.some((leg) => leg.venue === 'hyperliquid')) return null;
+  const reason = notes?.find(
+    (note) =>
+      /^\s*(?:hyperliquid|hl)\s*:/i.test(note) &&
+      /\b(?:not set up|run setup|setup (?:required|incomplete)|requires? (?:a )?(?:setup|unified\s*account)|unified\s*account (?:is )?required)\b/i.test(
+        note,
+      ),
+  );
+  if (!reason) return null;
+  return (
+    <div className="dock-line detail" role="status" title={reason}>
+      <span>HL excluded · Setup required</span>
+      {onReview && (
+        <button type="button" className="link-btn" onClick={onReview}>
+          Review setup
+        </button>
       )}
-      {review &&
-        account &&
-        side === 'sell' &&
-        kind === 'market' &&
-        review.linked &&
-        review.sellLegs &&
-        review.sellLegs.length > 0 && (
-          <RoutedSellSheet
-            accountId={account.id}
-            market={market}
-            outcome={outcome}
-            orders={review.sellLegs.map((l) => ({
-              key: l.v.key,
-              venue: l.v.venue,
-              outcome: l.v.outcome,
-              side: 'sell' as const,
-              price: l.limit,
-              size: l.shares,
-              timeInForce: 'FAK' as TimeInForce,
-              avg: l.avg,
-            }))}
-            setupVenues={[
-              ...new Set(
-                review.sellLegs
-                  .map((l) => l.v.venue)
-                  .filter((v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup'),
-              ),
-            ]}
-            notices={notices.filter((n) => n.level === 'danger')}
-            onClose={() => setReview(undefined)}
-            onDone={onFinish}
-            onPolymarketSetup={openPolymarketSetup}
-          />
-        )}
-      {review &&
-        account &&
-        ((side === 'sell' && (kind === 'limit' || !review.linked)) || (side === 'buy' && kind === 'limit')) && (
-          <OrderSheet
-            accountId={account.id}
-            market={market}
-            orders={
-              kind === 'limit'
-                ? [
-                    {
-                      key: market.marketId,
-                      venue: market.venue,
-                      outcome: primary?.outcome ?? outcome,
-                      side,
-                      price: limitPrice,
-                      size: limitShares,
-                      timeInForce: tif,
-                    },
-                  ]
-                : (review.sellLegs ?? []).map((l) => ({
-                    key: l.v.key,
-                    venue: l.v.venue,
-                    outcome: l.v.outcome,
-                    side,
-                    price: l.limit,
-                    size: l.shares,
-                    timeInForce: 'FAK' as TimeInForce,
-                    avg: l.avg,
-                  }))
-            }
-            kind={kind}
-            outcome={outcome}
-            setupVenues={[
-              ...new Set(
-                (kind === 'limit' ? [market.venue] : (review.sellLegs ?? []).map((l) => l.v.venue)).filter(
-                  (v) => v !== 'polymarket' && venueStatus(status, v)?.next === 'setup',
-                ),
-              ),
-            ]}
-            notices={notices.filter((n) => n.level === 'danger')}
-            onClose={() => setReview(undefined)}
-            onDone={onFinish}
-            onPolymarketSetup={openPolymarketSetup}
-          />
-        )}
     </div>
   );
 }
 
-/** Where the order goes: each market's share, at its average. */
-function RouteBreakdown({ plan }: { plan: RoutePlan }) {
-  const legs = plan.legs.filter((l) => l.shares > 0);
+/** What a review needs from the ticket it sits in. */
+interface ReviewHost {
+  /** Where the slide goes: the ticket's dock, outside the scrolling form. */
+  dock: HTMLElement | null;
+  tone: string;
+  onStage: (stage: TicketStage) => void;
+  /** Drops this review; the ticket prices the order again. */
+  onClose: () => void;
+  onDone: () => void;
+  onPolymarketSetup: () => void;
+  onHLSetup?: () => void;
+}
+
+/** Tells the ticket where this review is, before paint, so the form and the status never show together. */
+function useStage(stage: TicketStage | undefined, onStage: (stage: TicketStage) => void) {
+  useLayoutEffect(() => {
+    if (stage) onStage(stage);
+  }, [stage, onStage]);
+  useLayoutEffect(() => () => onStage('idle'), [onStage]);
+}
+
+function Dock({ at, children }: { at: HTMLElement | null; children: ReactNode }) {
+  return at ? createPortal(children, at) : null;
+}
+
+/** The line above the slide: what it does, and what it costs or returns. */
+function DockLine({ children, amount, tone, busy }: { children: ReactNode; amount?: ReactNode; tone?: 'neg'; busy?: boolean }) {
   return (
-    <div className="route-breakdown" data-testid="route-breakdown">
-      {legs.map((l) => (
-        <div key={l.venue} className="route-leg">
-          <span className="route-bar" style={{ width: `${Math.max(6, (l.delivered / plan.shares) * 100)}%` }} />
-          <span className="route-leg-text">
-            <span className="num">{fmtShares(l.delivered)} sh</span>
-            <span className="muted"> at {cents(l.avgPrice)}</span>
-          </span>
-          <span className="muted small">{venueName(l.venue)}</span>
-        </div>
-      ))}
-      <div className="small muted">Your buy starts with the cheapest available shares, including venue fees.</div>
+    <div className={`dock-line ${tone ?? ''}`} role="status">
+      <span className="dock-line-text">
+        {busy && <Spinner size={11} />}
+        {children}
+      </span>
+      {amount !== undefined && <strong className="num">{amount}</strong>}
     </div>
+  );
+}
+
+function useReceipt() {
+  const id = useId();
+  const ref = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    if (expanded) ref.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [expanded]);
+  return { id, ref, expanded, toggle: () => setExpanded((value) => !value) };
+}
+
+function DockTerms({
+  children,
+  amount,
+  detail,
+  terms,
+}: {
+  children: ReactNode;
+  amount: ReactNode;
+  detail: ReactNode;
+  /** The order's full terms, to bring into view. */
+  terms: ReturnType<typeof useReceipt>;
+}) {
+  return (
+    <div className="dock-terms" data-testid="order-terms">
+      <div data-testid="trade-summary">
+        <DockLine amount={amount}>{children}</DockLine>
+      </div>
+      <div className="dock-line detail">
+        <span className="dock-line-text">{detail}</span>
+        <button type="button" className="link-btn" aria-controls={terms.id} aria-expanded={terms.expanded} onClick={terms.toggle}>
+          {terms.expanded ? 'Hide details' : 'Details'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function OrderTotal({ label, value, sub }: { label: string; value: string; sub: ReactNode }) {
+  return (
+    <div className="order-total">
+      <div className="order-total-row">
+        <span>{label}</span>
+        <span className="trade-win num">{value}</span>
+      </div>
+      <div className="small muted num">{sub}</div>
+    </div>
+  );
+}
+
+/** Scrolls what needs reading into view: on a short screen the order's details sit below the fold. */
+function Alerts({ when, children }: { when: unknown; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (when) ref.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [when]);
+  return (
+    <div className="stack review-alerts" ref={ref}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Unpaid fees can be settled by the wallet on its own. That is a payment, so it starts only after
+ * something the user did: a slide (`explicit`), or the tap here when pricing alone was refused.
+ */
+function FeeGate({
+  accountId,
+  error,
+  explicit,
+  onSettled,
+}: {
+  accountId: string;
+  error: PredictionOrderError;
+  explicit: boolean;
+  onSettled: () => void;
+}) {
+  const [open, setOpen] = useState(explicit);
+  if (open || explicit) return <FeeBlockedNotice accountId={accountId} error={error} onSettled={onSettled} />;
+  return (
+    <div className="notice" data-testid="fee-hold">
+      {neutralError(error.message)}{' '}
+      <button className="link-btn" onClick={() => setOpen(true)}>
+        Settle fees
+      </button>
+    </div>
+  );
+}
+
+type RouteAllocation = { venue: Venue; shares: number; limitPrice: number };
+
+/** Order sizes, before any fees charged in shares. Prices are limits, not fills. */
+function RoutePreview({
+  legs,
+  side,
+  limit = false,
+  tools,
+}: {
+  legs: RouteAllocation[];
+  side: Side;
+  limit?: boolean;
+  tools?: ReactNode;
+}) {
+  const active = legs.filter((l) => l.shares > 0);
+  if (!active.length) return null;
+  const split = active.length > 1;
+  const total = active.reduce((sum, l) => sum + l.shares, 0);
+  const priceLabel = limit ? 'at' : side === 'buy' ? 'up to' : 'down to';
+  return (
+    <details className="route-preview" aria-label="Planned order route" data-testid="route-breakdown">
+      <summary>
+        {active.map((leg, i) => (
+          <span
+            key={leg.venue + i}
+            className="route-venue"
+            title={venueName(leg.venue) + ' · ' + fmtShares(leg.shares) + ' shares'}
+          >
+            <img className={'venue-logo ' + leg.venue} src={'/icons/venues/' + leg.venue + '.svg'} alt={venueName(leg.venue)} />
+          </span>
+        ))}
+        <Icon name="chevronDown" size={14} />
+      </summary>
+      <div className="route-content">
+        {active.map((l, i) => {
+          const percent = (l.shares / total) * 100;
+          return (
+            <div key={l.venue + i} className="route-allocation">
+              <span>
+                <img className={'venue-logo ' + l.venue} src={'/icons/venues/' + l.venue + '.svg'} alt="" />
+                {venueName(l.venue)}
+              </span>
+              {split && <span className="num muted">{percent < 1 ? '<1' : percent > 99 ? '>99' : Math.round(percent)}%</span>}
+              <span className="num">
+                {fmtShares(l.shares)} {l.shares === 1 ? 'share' : 'shares'}{' '}
+                <span className="muted">
+                  {priceLabel} {cents(l.limitPrice)}
+                </span>
+              </span>
+            </div>
+          );
+        })}
+        {tools}
+      </div>
+    </details>
   );
 }
 
@@ -1225,6 +1697,8 @@ function applyTrade(accountId: string, legs: { key: string; outcome: string; sha
     );
   }
   window.dispatchEvent(new Event('predict:traded'));
+  invalidate(keys.positions(accountId));
+  invalidate(`p/orders/${accountId}/`);
   // Fills settle on-chain over the next seconds: re-read then, and once more.
   for (const ms of [4_000, 15_000])
     setTimeout(() => (invalidateAfterTrade(accountId), window.dispatchEvent(new Event('predict:traded'))), ms);
@@ -1247,11 +1721,16 @@ function RouteSheet({
   slippageCents,
   budget,
   linked,
+  tools,
   setupVenues,
+  dock,
+  tone,
+  onStage,
   onClose,
   onDone,
   onPolymarketSetup,
-}: {
+  onHLSetup,
+}: ReviewHost & {
   accountId: string;
   market: MarketDetail;
   outcome: string;
@@ -1259,14 +1738,14 @@ function RouteSheet({
   slippageCents: number;
   budget: number;
   linked: boolean;
+  /** The ticket's routing controls, kept with the order they shape. */
+  tools: ReactNode;
   /** Venues whose first order this is: it also runs their one-time setup. */
   setupVenues: Venue[];
-  onClose: () => void;
-  onDone: () => void;
-  onPolymarketSetup: () => void;
 }) {
   const [frozen] = useState(plan);
   const [routed] = useState(linked);
+  const terms = useReceipt();
   const legs = frozen.legs.filter((l) => l.shares > 0);
   const bounds = routeBounds(frozen);
   const [request] = useState<RoutedBuyRequest>(() => ({
@@ -1286,13 +1765,16 @@ function RouteSheet({
   const [revision, setRevision] = useState(0);
   const [expired, setExpired] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  // Whether the user has slid this order: only then may a fee refusal start paying by itself.
+  const [attempted, setAttempted] = useState(false);
   const [result, setResult] = useState<RouteExecution>();
   const { legs: tracked, waiting } = useOrderFills(accountId, result?.legs);
   const [error, setError] = useState<string>();
   // One venue's buy is one order: quote it, so its Kairos fee shows before it's signed.
-  const single = !routed && legs.length === 1;
+  // A linked market may still fall back to one wallet order after routing is checked.
+  const single = prepared?.kind === 'wallet' && legs.length === 1;
   const [singleOrder] = useState<SimpleOrder[]>(() =>
-    single
+    legs.length === 1
       ? [
           {
             key: legs[0].key,
@@ -1302,7 +1784,7 @@ function RouteSheet({
             price: Number(legs[0].limitPrice.toFixed(6)),
             size: legs[0].shares,
             timeInForce: 'FAK',
-            maxSpend: budget,
+            maxSpend: request.maxSpend ?? budget,
           },
         ]
       : [],
@@ -1315,6 +1797,7 @@ function RouteSheet({
   const feeBlock = blocked ?? (isFeeBlock(quoteError) ? quoteError : undefined);
   const outcomeOf = (key: string) => legs.find((l) => l.key === key)?.outcome ?? outcome;
   const route = prepared?.kind === 'kairos' ? prepared.route : undefined;
+  const legFee = prepared?.kind === 'kairos' ? prepared.estimatedFee : undefined;
   const reviewLegs =
     route?.legs.map((l) => ({
       key: legs.find((v) => v.venue === l.venue)?.key ?? l.market,
@@ -1380,6 +1863,7 @@ function RouteSheet({
 
   const submit = async () => {
     if (!prepared || expired || uncertain || phase !== 'review') return;
+    setAttempted(true);
     setPhase('sending');
     setError(undefined);
     setNote(undefined);
@@ -1388,7 +1872,7 @@ function RouteSheet({
       if (single) {
         const quote = quoted.quotes[0];
         if (!quote) throw new Error('Review the order again.');
-        const confirmed = await api.predictionConfirmOrder(accountId, quote.id, quote.estimatedFee);
+        const confirmed = await quoted.confirm(quote);
         if (confirmed.kind === 'review') {
           // Nothing was signed: show the order's fee and ask again.
           quoted.replace(0, confirmed.quote);
@@ -1446,15 +1930,26 @@ function RouteSheet({
     else setResubmit(true);
   };
 
-  if (phase !== 'review' && (result || phase === 'sending')) {
+  const status = phase !== 'review' && (result || phase === 'sending');
+  useStage(
+    status
+      ? phase === 'sending'
+        ? 'sending'
+        : 'done'
+      : uncertain
+        ? 'locked'
+        : error || feeBlock || note || expired
+          ? 'attention'
+          : 'quote',
+    onStage,
+  );
+
+  if (status) {
     const filled = Math.max(result?.filled ?? 0, tracked?.reduce((sum, l) => sum + (l.filled ?? 0), 0) ?? 0);
     const working = tracked?.some((l) => l.status === 'working');
     return (
-      <Sheet
-        title={phase === 'sending' ? 'Submitting order' : 'Order results'}
-        onClose={phase === 'sending' ? () => undefined : finish}
-      >
-        <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
+      <>
+        <div className="stack execution" data-testid="order-result">
           <div role="status" className={`exec-hero ${phase}`}>
             <span className="exec-mark" aria-hidden>
               {phase === 'sending' || waiting ? (
@@ -1527,45 +2022,36 @@ function RouteSheet({
               requireOrderCheck={result.uncertain || !!working}
             />
           )}
-          {phase === 'done' && (
-            <div className="row" style={{ gap: 8 }}>
-              <Button variant="secondary" style={{ flex: 1 }} onClick={() => navigate('/predict', { tab: 'orders' })}>
+        </div>
+        {phase === 'done' && (
+          <Dock at={dock}>
+            <div className="dock-actions">
+              <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders' })}>
                 View orders
               </Button>
-              <Button style={{ flex: 1 }} onClick={finish}>
-                Done
-              </Button>
+              <Button onClick={finish}>Done</Button>
             </div>
-          )}
-        </div>
-      </Sheet>
+          </Dock>
+        )}
+      </>
     );
   }
 
+  const shownError = error ?? (feeBlock ? undefined : quoteError?.message);
   return (
-    <Sheet title={`Buy ${outcome}`} onClose={onClose}>
-      <div className="stack" style={{ gap: 14 }}>
-        {preparing && (
-          <div className="row small muted" role="status" style={{ gap: 8 }}>
-            <Spinner size={14} /> Checking live venue prices…
-          </div>
-        )}
-        <div className="review-hero">
-          <div className="small muted">Pays if {outcome} wins</div>
-          <div className="review-amount num">{usd(plannedShares)}</div>
-          <div className="small muted num">
-            {fmtShares(plannedShares)} shares · est. {usd(estimatedSpend)} · avg {cents(effectiveAverage)} incl. venue fees
-          </div>
-        </div>
-        <div className="panel">
-          <div className="kv">
-            <span>Market</span>
-            <span>
-              {market.title}
-              <br />
-              <MarketVenues />
-            </span>
-          </div>
+    <>
+      <div className="order-review" id={terms.id} ref={terms.ref} hidden={!terms.expanded}>
+        <OrderTotal
+          label={`Pays if ${outcome} wins`}
+          value={usd(plannedShares)}
+          sub={`${fmtShares(plannedShares)} shares · est. ${usd(estimatedSpend)} · avg ${cents(effectiveAverage)} incl. venue fees`}
+        />
+        <div className="receipt">
+          {preparing && (
+            <div className="row small muted" role="status" style={{ gap: 8 }}>
+              <Spinner size={14} /> Checking live venue prices…
+            </div>
+          )}
           {reviewLegs.map((l) => (
             <div className="kv" key={l.key}>
               <span>{venueName(l.venue)}</span>
@@ -1597,6 +2083,8 @@ function RouteSheet({
             )
           ) : route?.sorFeeEstimate ? (
             <SorFeeEstimateRows estimate={route.sorFeeEstimate} />
+          ) : legFee ? (
+            <EstimatedFeeRows fee={legFee} />
           ) : (
             <div className="kv">
               <span>Kairos fees</span>
@@ -1617,19 +2105,14 @@ function RouteSheet({
               <strong>{usd(estimatedSpend + sorCost)}</strong>
             </div>
           )}
-          <div className="small muted">
-            {route?.feeBillingMode === 'sor_active' &&
-              (STAGING_BUILD
+          {route?.feeBillingMode === 'sor_active' && (
+            <div className="small muted">
+              {STAGING_BUILD
                 ? 'Automatic SOR payments are separate from the order cap.'
-                : 'SOR fees are separate from your order cap. Review and pay them in Trading fees.')}
-          </div>
+                : 'SOR fees are separate from your order cap. Review and pay them in Trading fees.'}
+            </div>
+          )}
         </div>
-        {route && Number(route.unfilled) > 0 && (
-          <div className="notice">
-            This route leaves {fmtShares(Number(route.unfilled))} shares unfilled
-            {route.stop === 'effective_cap' ? ' at your price cap' : ''}.
-          </div>
-        )}
         {route?.notes?.length ? (
           <details className="small muted">
             <summary>Venue availability</summary>
@@ -1643,28 +2126,81 @@ function RouteSheet({
         {prepared?.kind === 'wallet' && prepared.note && (
           <div className="small muted">{prepared.note} Your wallet will submit the venue orders shown above.</div>
         )}
-        {prepared?.kind === 'wallet' && setupVenues.map((v) => <FirstOrderNotice key={v} venue={v} />)}
         <div className="small muted">Each venue fills what it can at your limit and cancels any remainder.</div>
+      </div>
+      {(!prepared || expired || quoteError) && tools}
+      {route && Number(route.unfilled) > 0 && (
+        <div className="notice">
+          This route leaves {fmtShares(Number(route.unfilled))} shares unfilled
+          {route.stop === 'effective_cap' ? ' at your price cap' : ''}.
+        </div>
+      )}
+      {prepared?.kind === 'wallet' && setupVenues.map((v) => <FirstOrderNotice key={v} venue={v} />)}
+      <Alerts when={note ?? shownError ?? feeBlock}>
         {note && (
           <div className="notice info" role="status" data-testid="fee-requoted">
             {note}
           </div>
         )}
-        {feeBlock && <FeeBlockedNotice accountId={accountId} error={feeBlock} onSettled={settled} />}
-        <ErrorNote error={error ?? (feeBlock ? undefined : quoteError?.message)} />
+        {feeBlock && <FeeGate accountId={accountId} error={feeBlock} explicit={attempted} onSettled={settled} />}
+        <ErrorNote error={shownError} />
+      </Alerts>
+      <Dock at={dock}>
+        {prepared && !preparing && !expired && !uncertain && !quoteError && (
+          <RoutePreview legs={reviewLegs} side="buy" tools={tools} />
+        )}
+        {single && quoted.approval}
+        <HLRouteNotice
+          notes={prepared?.kind === 'wallet' ? prepared.notes : route?.notes}
+          legs={reviewLegs}
+          onReview={onHLSetup}
+        />
+        <DockTerms
+          terms={terms}
+          amount={`${usd(request.maxSpend ?? budget)} max${route?.feeBillingMode === 'sor_active' ? ' before SOR fees' : ''}`}
+          detail={
+            <>
+              Pays {usd(plannedShares)} if {outcome} wins ·{' '}
+              {single
+                ? quoted.quotes[0]
+                  ? feeBrief(quoted.quotes[0].estimatedFee, quoted.quotes[0].setupFirst, legs[0].venue)
+                  : quoted.quoting || !quoteError
+                    ? 'Getting fees…'
+                    : 'Fee quote failed'
+                : route?.sorFeeEstimate
+                  ? sorFeeBrief(route.sorFeeEstimate)
+                  : legFee
+                    ? feeBrief(legFee)
+                    : preparing
+                      ? 'Getting fees…'
+                      : 'Kairos fee estimate unavailable'}
+            </>
+          }
+        >
+          Buy {fmtShares(plannedShares)} {outcome}
+          {reviewLegs.length === 1 && ` up to ${cents(reviewLegs[0].limitPrice)}`}
+        </DockTerms>
         {feeBlock ? null : uncertain ? (
-          <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders' })}>
-            View orders
-          </Button>
+          <div className="dock-actions">
+            <Button variant="secondary" onClick={onClose}>
+              New order
+            </Button>
+            <Button onClick={() => navigate('/predict', { tab: 'orders' })}>View orders</Button>
+          </div>
         ) : expired || (!preparing && !prepared) ? (
-          <Button variant="secondary" onClick={refresh}>
+          <Button variant="secondary" block onClick={refresh}>
             Refresh route
           </Button>
         ) : (
-          <SlideOrder action="buy" onSubmit={submit} disabled={preparing || (single && (quoted.quoting || !quoted.quotes[0]))} />
+          <SlideOrder
+            action="buy"
+            tone={tone}
+            onSubmit={submit}
+            disabled={preparing || (single && (quoted.needsApproval || quoted.quoting || !quoted.quotes[0]))}
+          />
         )}
-      </div>
-    </Sheet>
+      </Dock>
+    </>
   );
 }
 
@@ -1675,21 +2211,16 @@ function RoutedSellSheet({
   outcome,
   orders,
   setupVenues,
-  notices,
-  onClose,
-  onDone,
-  onPolymarketSetup,
-}: {
+  ...host
+}: ReviewHost & {
   accountId: string;
   market: MarketDetail;
   outcome: string;
   orders: SimpleOrder[];
   setupVenues: Venue[];
-  notices: LiquidityNotice[];
-  onClose: () => void;
-  onDone: () => void;
-  onPolymarketSetup: () => void;
 }) {
+  const { dock, tone, onStage, onClose, onDone } = host;
+  const terms = useReceipt();
   const [frozen] = useState(orders);
   const totalShares = frozen.reduce((sum, o) => sum + o.size, 0);
   const [request] = useState<RoutedSellRequest>(() => ({
@@ -1705,6 +2236,7 @@ function RoutedSellSheet({
   const [revision, setRevision] = useState(0);
   const [expired, setExpired] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const [attempted, setAttempted] = useState(false);
   const [result, setResult] = useState<RouteExecution>();
   const { legs: tracked, waiting } = useOrderFills(accountId, result?.legs);
   const [blocked, setBlocked] = useState<PredictionOrderError>();
@@ -1741,24 +2273,40 @@ function RoutedSellSheet({
     return () => clearTimeout(timer);
   }, [prepared]);
 
-  if (prepared?.kind === 'wallet') {
+  // Routing is off for this node: the wallet places the same sells itself, and that review reports the stage.
+  const direct = prepared?.kind === 'wallet';
+  const status = phase !== 'review' && (!!result || phase === 'sending');
+  useStage(
+    direct
+      ? undefined
+      : status
+        ? phase === 'sending'
+          ? 'sending'
+          : 'done'
+        : uncertain
+          ? 'locked'
+          : error || blocked || expired
+            ? 'attention'
+            : 'quote',
+    onStage,
+  );
+  if (direct) {
     return (
       <OrderSheet
+        {...host}
         accountId={accountId}
         market={market}
         orders={frozen}
+        routeNotes={prepared.notes}
         kind="market"
         outcome={outcome}
         setupVenues={setupVenues}
-        notices={notices}
-        onClose={onClose}
-        onDone={onDone}
-        onPolymarketSetup={onPolymarketSetup}
       />
     );
   }
 
   const route = prepared?.kind === 'kairos' ? prepared.route : undefined;
+  const legFee = prepared?.kind === 'kairos' ? prepared.estimatedFee : undefined;
   const reviewLegs =
     route?.legs.map((l) => ({
       key: frozen.find((o) => o.venue === l.venue)?.key ?? l.market,
@@ -1799,6 +2347,7 @@ function RoutedSellSheet({
 
   const submit = async () => {
     if (prepared?.kind !== 'kairos' || expired || uncertain || phase !== 'review') return;
+    setAttempted(true);
     setPhase('sending');
     setError(undefined);
     try {
@@ -1827,108 +2376,53 @@ function RoutedSellSheet({
     }
   };
 
-  if (phase !== 'review' && (result || phase === 'sending')) {
-    const filled = Math.max(result?.filled ?? 0, tracked?.reduce((sum, l) => sum + (l.filled ?? 0), 0) ?? 0);
-    const working = tracked?.some((l) => l.status === 'working');
+  if (status) {
     return (
-      <Sheet
-        title={phase === 'sending' ? 'Submitting sell' : 'Sell results'}
-        onClose={phase === 'sending' ? () => undefined : finish}
-      >
-        <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
-          <div role="status" className={`exec-hero ${phase}`}>
-            <span className="exec-mark" aria-hidden>
-              {phase === 'sending' || waiting ? (
-                <OrderPulse />
-              ) : (
-                <Icon name={result?.uncertain || !filled ? 'alert' : 'check'} size={24} />
-              )}
-            </span>
-            <div>
-              <div className="exec-title">
-                {phase === 'sending'
-                  ? `Selling ${outcome}…`
-                  : filled > 0
-                    ? `Sold ${fmtShares(filled)} ${outcome}`
-                    : result?.uncertain
-                      ? 'Order outcome unconfirmed'
-                      : waiting
-                        ? 'Waiting for fill…'
-                        : working
-                          ? 'Sell sent'
-                          : 'Nothing filled'}
-              </div>
-              <div className="small muted">
-                {phase === 'sending'
-                  ? reviewLegs.length > 1
-                    ? `Submitting ${reviewLegs.length} venue sell orders, best bids first`
-                    : 'Signing and sending'
-                  : working
-                    ? 'Check Orders for the latest fill status.'
-                    : 'Check the venue results below.'}
-              </div>
+      <>
+        <div className="stack execution" data-testid="order-result">
+          {phase === 'sending' ? (
+            <div className="order-wait" role="status">
+              <OrderPulse />
+              <strong>Selling {outcome}…</strong>
+              <span className="small muted">{reviewLegs.map((l) => venueName(l.venue)).join(' · ')}</span>
             </div>
-          </div>
-          <div className="exec-legs">
-            {(tracked ?? reviewLegs.map((l) => ({ venue: l.venue, key: l.key, size: l.shares, status: 'sending' as const }))).map(
-              (l, i) => (
-                <div key={`${l.key}-${i}`} className={`exec-leg ${l.status}`}>
-                  <span className="exec-leg-dot" aria-hidden>
-                    {l.status === 'sending' ? <Spinner size={12} /> : null}
-                  </span>
-                  <span className="num" style={{ flex: 1 }}>
-                    {'filled' in l && l.filled !== undefined
-                      ? `${fmtShares(l.filled)} of ${fmtShares(l.size)}`
-                      : fmtShares(l.size)}{' '}
-                    shares
-                    <span className="muted small"> · {venueName(l.venue)}</span>
-                    {'error' in l && l.error && <span className="route-leg-error small muted">{l.error}</span>}
-                  </span>
-                  <span className="small">{l.status === 'sending' ? '' : LEG_LABEL[l.status]}</span>
-                </div>
-              ),
-            )}
-          </div>
-          {phase === 'done' && (
-            <div className="row" style={{ gap: 8 }}>
-              <Button variant="secondary" style={{ flex: 1 }} onClick={() => navigate('/predict', { tab: 'orders' })}>
-                View orders
-              </Button>
-              <Button style={{ flex: 1 }} onClick={finish}>
-                Done
-              </Button>
-            </div>
+          ) : (
+            <SellReceipt
+              outcome={outcome}
+              waiting={waiting}
+              legs={tracked ?? []}
+              planned={route ? reviewLegs.map((l) => ({ venue: l.venue, size: l.shares })) : []}
+            />
           )}
         </div>
-      </Sheet>
+        {phase === 'done' && (
+          <Dock at={dock}>
+            <div className="dock-actions">
+              <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders', view: 'history' })}>
+                View orders
+              </Button>
+              <Button onClick={finish}>Done</Button>
+            </div>
+          </Dock>
+        )}
+      </>
     );
   }
 
   return (
-    <Sheet title={`Sell ${outcome}`} onClose={onClose}>
-      <div className="stack" style={{ gap: 14 }}>
-        {preparing && (
-          <div className="row small muted" role="status" style={{ gap: 8 }}>
-            <Spinner size={14} /> Checking live venue bids…
-          </div>
-        )}
-        <div className="review-hero">
-          <div className="small muted">Est. proceeds after fees</div>
-          <div className="review-amount num">{usd(estProceeds - sorFee)}</div>
-          <div className="small muted num">
-            {fmtShares(plannedShares)} shares · avg {cents(avgNet)} before SOR fees
-            {route?.isFullClose ? ' · full close' : ''}
-          </div>
-        </div>
-        <div className="panel">
-          <div className="kv">
-            <span>Market</span>
-            <span>
-              {market.title}
-              <br />
-              <MarketVenues />
-            </span>
-          </div>
+    <>
+      <div className="order-review" id={terms.id} ref={terms.ref} hidden={!terms.expanded}>
+        <OrderTotal
+          label="Est. proceeds after fees"
+          value={usd(estProceeds - sorFee)}
+          sub={`${fmtShares(plannedShares)} shares · avg ${cents(avgNet)} before SOR fees${route?.isFullClose ? ' · full close' : ''}`}
+        />
+        <div className="receipt">
+          {preparing && (
+            <div className="row small muted" role="status" style={{ gap: 8 }}>
+              <Spinner size={14} /> Checking live venue bids…
+            </div>
+          )}
           {reviewLegs.map((l) => (
             <div className="kv" key={l.key}>
               <span>{venueName(l.venue)}</span>
@@ -1939,6 +2433,8 @@ function RoutedSellSheet({
           ))}
           {route?.sorFeeEstimate ? (
             <SorFeeEstimateRows estimate={route.sorFeeEstimate} />
+          ) : legFee ? (
+            <EstimatedFeeRows fee={legFee} />
           ) : (
             <div className="kv">
               <span>Kairos fees</span>
@@ -1946,22 +2442,45 @@ function RoutedSellSheet({
             </div>
           )}
         </div>
+      </div>
+      <Alerts when={error ?? blocked}>
+        {blocked && <FeeGate accountId={accountId} error={blocked} explicit={attempted} onSettled={refresh} />}
         <ErrorNote error={error} />
-        {blocked ? (
-          <FeeBlockedNotice accountId={accountId} error={blocked} onSettled={refresh} />
-        ) : uncertain ? (
-          <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders' })}>
-            View orders
-          </Button>
+      </Alerts>
+      <Dock at={dock}>
+        {route && !preparing && !expired && !uncertain && <RoutePreview legs={reviewLegs} side="sell" />}
+        <HLRouteNotice notes={route?.notes} legs={reviewLegs} onReview={host.onHLSetup} />
+        <DockTerms
+          terms={terms}
+          amount={`≈ ${usd(estProceeds - sorFee)}`}
+          detail={
+            route?.sorFeeEstimate
+              ? sorFeeBrief(route.sorFeeEstimate)
+              : legFee
+                ? feeBrief(legFee)
+                : preparing
+                  ? 'Getting fees…'
+                  : 'Kairos fee estimate unavailable'
+          }
+        >
+          Sell {fmtShares(plannedShares)} {outcome}
+        </DockTerms>
+        {blocked ? null : uncertain ? (
+          <div className="dock-actions">
+            <Button variant="secondary" onClick={onClose}>
+              New order
+            </Button>
+            <Button onClick={() => navigate('/predict', { tab: 'orders', view: 'history' })}>View orders</Button>
+          </div>
         ) : expired || (!preparing && !prepared) ? (
-          <Button variant="secondary" onClick={refresh}>
+          <Button variant="secondary" block onClick={refresh}>
             Refresh sell route
           </Button>
         ) : (
-          <SlideOrder action="sell" onSubmit={submit} disabled={preparing || !prepared} />
+          <SlideOrder action="sell" tone={tone} onSubmit={submit} disabled={preparing || !prepared} />
         )}
-      </div>
-    </Sheet>
+      </Dock>
+    </>
   );
 }
 
@@ -2037,6 +2556,7 @@ const isFeeBlock = (e: unknown): e is PredictionOrderError =>
   e instanceof PredictionOrderError && e.code === 'FEE_SETTLEMENT_REQUIRED';
 
 const REVIEW_NOTE: Record<Extract<OrderConfirmation, { kind: 'review' }>['reason'], string> = {
+  unified: 'Review the HL account change before confirming this order.',
   'fee-changed': 'Check the fee for this order, then confirm again to place it.',
   stale:
     'The fee terms changed before the order was placed, so nothing was placed. This is a new quote: check the fee, then confirm again.',
@@ -2052,12 +2572,15 @@ function sumFees(quotes: (OrderQuote | undefined)[]): EstimatedFee | undefined {
  * Kairos's fee quote for each order. Quoting starts the orders without signing anything, so a buy
  * over the fee threshold is refused here, before the user confirms.
  */
-function useOrderQuotes(accountId: string, orders: SimpleOrder[], enabled = true) {
+function useOrderQuotes(accountId: string, orders: SimpleOrder[], enabled = true, placed = 0) {
   const [quotes, setQuotes] = useState<(OrderQuote | undefined)[]>([]);
   const [quoting, setQuoting] = useState(enabled);
   const [error, setError] = useState<unknown>();
   const [revision, setRevision] = useState(0);
   const live = useRef<OrderQuote[]>([]);
+  const [approved, setApproved] = useState<string>();
+  const unified = enabled ? quotes.slice(placed).find((q) => q?.unifiedRequired) : undefined;
+  const needsApproval = !!unified && approved !== unified.id;
   useEffect(() => {
     if (!enabled) return;
     let active = true;
@@ -2100,6 +2623,23 @@ function useOrderQuotes(accountId: string, orders: SimpleOrder[], enabled = true
     quotes,
     quoting,
     error,
+    needsApproval,
+    approval: unified && (
+      <label className="row small" style={{ alignItems: 'flex-start', cursor: 'pointer' }}>
+        <input
+          type="checkbox"
+          checked={!needsApproval}
+          onChange={(e) => setApproved(e.target.checked ? unified.id : undefined)}
+        />
+        <span>Switch my entire HL account to unified mode. Spot balances can cover cross-margin losses in the same asset.</span>
+      </label>
+    ),
+    confirm: (quote: OrderQuote) => {
+      if (!quote.unifiedRequired) return api.predictionConfirmOrder(accountId, quote.id, quote.estimatedFee);
+      if (approved !== quote.id) throw new Error('Review the HL account change first.');
+      setApproved(undefined);
+      return api.predictionConfirmOrder(accountId, quote.id, quote.estimatedFee, true);
+    },
     replace: (i: number, quote: OrderQuote) => {
       live.current = live.current.map((q, j) => (j === i ? quote : q));
       setQuotes((qs) => qs.map((q, j) => (j === i ? quote : q)));
@@ -2110,30 +2650,31 @@ function useOrderQuotes(accountId: string, orders: SimpleOrder[], enabled = true
 
 /** Limit orders, and market sells (one per venue the shares are on). */
 function OrderSheet({
+  routeNotes,
   accountId,
   market,
   orders,
   kind,
   outcome,
   setupVenues,
-  notices,
+  dock,
+  tone,
+  onStage,
   onClose,
   onDone,
   onPolymarketSetup,
-}: {
+  onHLSetup,
+}: ReviewHost & {
   accountId: string;
   market: MarketDetail;
+  routeNotes?: string[];
   orders: SimpleOrder[];
   kind: OrderKind;
   outcome: string;
   setupVenues: Venue[];
-  notices: LiquidityNotice[];
-  onClose: () => void;
-  onDone: () => void;
-  onPolymarketSetup: () => void;
 }) {
   const [frozen] = useState(orders);
-  const quoted = useOrderQuotes(accountId, frozen);
+  const terms = useReceipt();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [note, setNote] = useState<string>();
@@ -2142,6 +2683,7 @@ function OrderSheet({
   const [submitted, setDone] = useState<OrderSummary[]>();
   const { legs: done, waiting } = useOrderFills(accountId, submitted);
   const [placed, setPlaced] = useState<OrderSummary[]>([]);
+  const quoted = useOrderQuotes(accountId, frozen, true, placed.length);
   const [priorOrders, setPriorOrders] = useState<OrderSummary[]>([]);
   const [outcomeUnknown, setOutcomeUnknown] = useState(false);
   const [reconnectRequired, setReconnectRequired] = useState(false);
@@ -2153,50 +2695,75 @@ function OrderSheet({
   const quoteError = quoted.error as Error | undefined;
   const feeBlock = blocked ?? (isFeeBlock(quoteError) ? quoteError : undefined);
   const ready = !quoted.quoting && !quoteError && frozen.every((_, i) => i < placed.length || quoted.quotes[i]);
+  useStage(
+    busy
+      ? 'sending'
+      : done
+        ? 'done'
+        : outcomeUnknown || reviewAgain || reconnectRequired
+          ? 'locked'
+          : error || note || feeBlock || quoteError
+            ? 'attention'
+            : 'quote',
+    onStage,
+  );
 
   if (busy)
     return (
-      <Sheet title="Submitting order" onClose={() => undefined}>
-        <div className="order-wait" role="status">
-          <OrderPulse />
-          <strong>Submitting {side} order…</strong>
-          <span className="small muted">Waiting for the venue to respond</span>
-        </div>
-      </Sheet>
+      <div className="order-wait" role="status">
+        <OrderPulse />
+        <strong>Submitting {side} order…</strong>
+        <span className="small muted">Waiting for the venue to respond</span>
+      </div>
     );
   if (done) {
     const filled = done.reduce((s, d) => s + (d.filled ?? 0), 0);
     return (
-      <Sheet title="Predictions" onClose={onDone}>
-        <div className="stack execution" style={{ gap: 14 }} data-testid="order-result">
-          <div className="exec-hero done">
-            <span className="exec-mark" aria-hidden>
-              {waiting ? <OrderPulse /> : <Icon name={kind === 'limit' || filled > 0 ? 'check' : 'alert'} size={24} />}
-            </span>
-            <div>
-              <div className="exec-title">
-                {kind === 'limit'
-                  ? 'Order placed'
-                  : filled > 0
-                    ? `${side === 'buy' ? 'Bought' : 'Sold'} ${fmtShares(filled)} ${outcome}`
-                    : waiting
-                      ? 'Waiting for fill…'
-                      : 'No fill confirmed'}
+      <>
+        <div className="stack execution" data-testid="order-result">
+          {kind === 'market' && side === 'sell' ? (
+            <SellReceipt outcome={outcome} waiting={waiting} legs={done} planned={frozen} />
+          ) : (
+            <div className="exec-hero done" role="status">
+              <span className="exec-mark" aria-hidden>
+                {waiting ? <OrderPulse /> : <Icon name={kind === 'limit' || filled > 0 ? 'check' : 'alert'} size={24} />}
+              </span>
+              <div>
+                <div className="exec-title">
+                  {kind === 'limit'
+                    ? 'Order placed'
+                    : filled > 0
+                      ? `${side === 'buy' ? 'Bought' : 'Sold'} ${fmtShares(filled)} ${outcome}`
+                      : waiting
+                        ? 'Waiting for fill…'
+                        : 'No fill confirmed'}
+                </div>
+                <div className="small muted">
+                  {verb} {fmtShares(size)} {outcome}
+                  {kind === 'limit' && ` at ${cents(frozen[0]?.price)}`}
+                </div>
+                <div className="small muted">Status: {done.map((d) => d.status).join(', ')}</div>
               </div>
-              <div className="small muted">Status: {done.map((d) => d.status).join(', ')}</div>
             </div>
-          </div>
-          <Button onClick={onDone}>Done</Button>
-          <Button variant="secondary" onClick={() => navigate('/predict', { tab: 'orders' })}>
-            View orders
-          </Button>
+          )}
         </div>
-      </Sheet>
+        <Dock at={dock}>
+          <div className="dock-actions">
+            <Button
+              variant="secondary"
+              onClick={() => navigate('/predict', { tab: 'orders', view: kind === 'market' ? 'history' : undefined })}
+            >
+              View orders
+            </Button>
+            <Button onClick={onDone}>Done</Button>
+          </div>
+        </Dock>
+      </>
     );
   }
 
   const confirm = async () => {
-    if (!ready || busy || outcomeUnknown || reviewAgain || feeBlock || reconnectRequired) return;
+    if (!ready || quoted.needsApproval || busy || outcomeUnknown || reviewAgain || feeBlock || reconnectRequired) return;
     setBusy(true);
     setError(undefined);
     setNote(undefined);
@@ -2207,7 +2774,7 @@ function OrderSheet({
         const o = frozen[i];
         const quote = quoted.quotes[i];
         if (!quote) throw new Error('Review the order again.');
-        const r = await api.predictionConfirmOrder(accountId, quote.id, quote.estimatedFee);
+        const r = await quoted.confirm(quote);
         if (r.kind === 'review') {
           // Nothing was signed for this order: show its fee and ask again, from this order on.
           quoted.replace(i, r.quote);
@@ -2218,7 +2785,10 @@ function OrderSheet({
         const filled = r.result.filledSize ? Number(r.result.filledSize) : undefined;
         results.push({
           venue: o.venue,
-          status: kind === 'market' && r.result.final === false ? 'working' : r.result.status,
+          status:
+            kind === 'market' && (r.result.final === false || (filled === undefined && r.result.success !== false))
+              ? 'working'
+              : r.result.status,
           filled,
           size: o.size,
           orderId: kind === 'market' ? r.result.orderId : undefined,
@@ -2249,26 +2819,17 @@ function OrderSheet({
     }
   };
 
+  const cost = frozen.reduce((s, o) => s + o.size * o.price, 0);
+  const shownError = error ?? (feeBlock ? undefined : quoteError?.message);
   return (
-    <Sheet title={`${verb} ${outcome}`} onClose={onClose}>
-      <div className="stack" style={{ gap: 14 }}>
-        <div className="review-hero">
-          <div className="small muted">{side === 'buy' ? `Pays if ${outcome} wins` : 'You receive (est.)'}</div>
-          <div className="review-amount num">{usd(side === 'buy' ? size : value)}</div>
-          <div className="small muted num">
-            {fmtShares(size)} shares{' '}
-            {kind === 'limit' ? `at ${cents(frozen[0]?.price)}` : `· avg ${cents(size ? value / size : undefined)}`}
-          </div>
-        </div>
-        <div className="panel">
-          <div className="kv">
-            <span>Market</span>
-            <span>
-              {market.title}
-              <br />
-              <MarketVenues countOnly />
-            </span>
-          </div>
+    <>
+      <div className="order-review" id={terms.id} ref={terms.ref} hidden={!terms.expanded}>
+        <OrderTotal
+          label={side === 'buy' ? `Pays if ${outcome} wins` : 'You receive (est.)'}
+          value={usd(side === 'buy' ? size : value)}
+          sub={`${fmtShares(size)} shares ${kind === 'limit' ? `at ${cents(frozen[0]?.price)}` : `· avg ${cents(size ? value / size : undefined)}`}`}
+        />
+        <div className="receipt">
           {frozen.map((o) => (
             <div className="kv" key={o.key}>
               <span>
@@ -2286,8 +2847,7 @@ function OrderSheet({
           <div className="kv">
             <span>{side === 'buy' ? 'Est. cost' : 'Est. proceeds'}</span>
             <span className="num">
-              {usd(side === 'buy' ? frozen.reduce((s, o) => s + o.size * o.price, 0) : value)}{' '}
-              {[...new Set(frozen.map((o) => VENUE_INFO[o.venue].currency))].join('/')}
+              {usd(side === 'buy' ? cost : value)} {[...new Set(frozen.map((o) => VENUE_INFO[o.venue].currency))].join('/')}
             </span>
           </div>
           <div className="kv">
@@ -2321,22 +2881,24 @@ function OrderSheet({
             )
           )}
         </div>
+        <div className="small muted">
+          Signed by this wallet. Placing and cancelling orders costs no gas; venue fees may apply.
+        </div>
+      </div>
+      {setupVenues.map((v) => (
+        <FirstOrderNotice key={v} venue={v} />
+      ))}
+      <Alerts when={note ?? shownError ?? feeBlock ?? (priorOrders.length || undefined)}>
         {note && (
           <div className="notice info" role="status" data-testid="fee-requoted">
             {note}
           </div>
         )}
-        <LiquidityNotices notices={notices} />
-        {setupVenues.map((v) => (
-          <FirstOrderNotice key={v} venue={v} />
-        ))}
-        <div className="small muted">
-          Signed by this wallet. Placing and cancelling orders costs no gas; venue fees may apply.
-        </div>
         {feeBlock && (
-          <FeeBlockedNotice
+          <FeeGate
             accountId={accountId}
             error={feeBlock}
+            explicit={!!blocked}
             onSettled={() => {
               // Paid and confirmed: ask Kairos for this buy again, once.
               setBlocked(undefined);
@@ -2344,14 +2906,13 @@ function OrderSheet({
             }}
           />
         )}
-        <ErrorNote error={error ?? (feeBlock ? undefined : quoteError?.message)} />
+        <ErrorNote error={shownError} />
         {priorOrders.map((order, index) => (
           <div className="small muted" key={index}>
             {venueName(order.venue)} · {order.status}
             {order.filled !== undefined && ` · ${fmtShares(order.filled)} filled`}
           </div>
         ))}
-        {outcomeUnknown && <Button onClick={() => navigate('/predict', { tab: 'orders' })}>View orders</Button>}
         {reconnectRequired && (
           <ReconnectPolymarket
             accountId={accountId}
@@ -2360,20 +2921,60 @@ function OrderSheet({
             requireOrderCheck={reviewAgain}
           />
         )}
-        {reviewAgain && !reconnectRequired && !outcomeUnknown && <Button onClick={onClose}>Review a new order</Button>}
-        {!reconnectRequired &&
-          !reviewAgain &&
-          !outcomeUnknown &&
-          !feeBlock &&
-          (quoteError ? (
-            <Button variant="secondary" onClick={quoted.requote}>
-              Try again
+      </Alerts>
+      <Dock at={dock}>
+        {ready && !outcomeUnknown && !reviewAgain && (
+          <RoutePreview
+            side={side}
+            limit={kind === 'limit'}
+            legs={frozen.slice(placed.length).map((o) => ({ venue: o.venue, shares: o.size, limitPrice: o.price }))}
+          />
+        )}
+        {!outcomeUnknown && !reviewAgain && quoted.approval}
+        <HLRouteNotice notes={routeNotes} legs={frozen} onReview={onHLSetup} />
+        <DockTerms
+          terms={terms}
+          amount={side === 'buy' ? usd(cost) : `≈ ${usd(value)}`}
+          detail={
+            <>
+              {side === 'buy' && `Pays ${usd(size)} if ${outcome} wins · `}
+              {quoted.quoting
+                ? 'Getting fees…'
+                : ready
+                  ? feeBrief(
+                      sumFees(quoted.quotes.slice(placed.length)),
+                      quoted.quotes.slice(placed.length).some((q) => q?.setupFirst),
+                      frozen[placed.length]?.venue,
+                    )
+                  : 'Fees unavailable'}
+            </>
+          }
+        >
+          {verb} {fmtShares(size)} {outcome}
+          {frozen.length === 1 && ` ${kind === 'limit' ? 'at' : side === 'buy' ? 'up to' : 'down to'} ${cents(frozen[0].price)}`}
+        </DockTerms>
+        {outcomeUnknown ? (
+          <div className="dock-actions">
+            <Button variant="secondary" onClick={onClose}>
+              New order
             </Button>
-          ) : (
-            <SlideOrder action={side} onSubmit={confirm} disabled={!ready} />
-          ))}
-      </div>
-    </Sheet>
+            <Button onClick={() => navigate('/predict', { tab: 'orders', view: kind === 'market' ? 'history' : undefined })}>
+              View orders
+            </Button>
+          </div>
+        ) : reconnectRequired || feeBlock ? null : reviewAgain ? (
+          <Button block onClick={onClose}>
+            Review a new order
+          </Button>
+        ) : quoteError ? (
+          <Button variant="secondary" block onClick={quoted.requote}>
+            Try again
+          </Button>
+        ) : (
+          <SlideOrder action={side} tone={tone} onSubmit={confirm} disabled={!ready || quoted.needsApproval} />
+        )}
+      </Dock>
+    </>
   );
 }
 

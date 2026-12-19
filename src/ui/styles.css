@@ -1927,7 +1927,6 @@ a,
   .outcome-btn,
   .quick-amounts button,
   .mini-btn,
-  .route-chip,
   .search-field,
   .side-tabs button,
   .range-tabs button,
@@ -1941,7 +1940,6 @@ a,
   .outcome-btn:not(:disabled):active,
   .quick-amounts button:not(:disabled):active,
   .mini-btn:not(:disabled):active,
-  .route-chip:active,
   .search-field:active,
   .icon-btn:not(:disabled):active {
     scale: var(--press-scale);
@@ -2488,59 +2486,6 @@ a,
 }
 .outcome-btn .ellipsis {
   min-width: 0;
-}
-.route-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  padding: 5px 10px;
-  border-radius: var(--radius-s);
-  border: none;
-  background: var(--bg);
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 550;
-  cursor: pointer;
-  box-shadow:
-    0 0 0 1px var(--line),
-    0 0 0 transparent;
-}
-.route-breakdown {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-.route-leg {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: var(--radius-s);
-  overflow: hidden;
-  font-size: 13px;
-}
-.route-bar {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--yes-soft);
-  border-radius: var(--radius-s);
-  z-index: 0;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .route-bar {
-    transition: width 300ms var(--ease-out);
-  }
-  .route-breakdown {
-    animation: settle-in 300ms var(--ease-out) both;
-  }
-}
-.route-leg > :not(.route-bar) {
-  position: relative;
-  z-index: 1;
 }
 @keyframes settle-in {
   from {

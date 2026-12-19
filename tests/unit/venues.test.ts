@@ -277,6 +277,60 @@ describe('Hyperliquid (HIP-4 outcome markets)', () => {
     expect(check(approveAgentTypedData({ chainId: 421614, network: 'Testnet' }), setup)).not.toThrow();
   });
 
+  it('accepts unified mode only for reviewed HL setup or a separately approved HL order', () => {
+    const primaryType = 'HyperliquidTransaction:UserSetAbstraction';
+    const base = approveAgentTypedData();
+    const fields = [
+      { name: 'hyperliquidChain', type: 'string' },
+      { name: 'user', type: 'address' },
+      { name: 'abstraction', type: 'string' },
+      { name: 'nonce', type: 'uint64' },
+    ];
+    const td = {
+      domain: base.domain,
+      primaryType,
+      types: { EIP712Domain: base.types.EIP712Domain, [primaryType]: fields },
+      message: { hyperliquidChain: 'Mainnet', user: USER, abstraction: 'unifiedAccount', nonce: 1792280000002 },
+    };
+    const context: VerifyContext = { wallet: USER, tradingWallet: USER, action: setup, unifiedSetup: true };
+    const verify =
+      (data: unknown, overrides: Partial<VerifyContext> = {}) =>
+      () =>
+        verifySigningRequest(sign(data), { ...context, ...overrides });
+    expect(verify(td)).not.toThrow();
+    const approved = { action: hlOrder(), unifiedSetup: false, unifiedOrder: true };
+    expect(verify(td, approved)).not.toThrow();
+    expect(verify(td, { ...approved, noSetup: true })).toThrow('account mode change');
+    expect(verify(td, { ...approved, action: order({ market: '123' }) })).toThrow('account mode change');
+    expect(verify({ ...td, message: { ...td.message, abstraction: 'portfolioMargin' } }, approved)).toThrow('invalid HL');
+    for (const ctx of [
+      { unifiedSetup: false },
+      { action: hlOrder() },
+      { noSetup: true },
+      { action: { type: 'setup' } as Action },
+      { action: { type: 'setup', venues: ['polymarket'] } as Action },
+    ]) {
+      expect(verify(td, ctx)).toThrow('account mode change');
+    }
+    for (const change of [
+      { user: OTHER },
+      { abstraction: 'portfolioMargin' },
+      { abstraction: 'disabled' },
+      { hyperliquidChain: 'Testnet' },
+      { nonce: -1 },
+      { nonce: '1' },
+      { extra: true },
+    ]) {
+      expect(verify({ ...td, message: { ...td.message, ...change } })).toThrow('invalid HL');
+    }
+    for (const change of [{ chainId: 421614 }, { verifyingContract: OTHER }, { salt: 'extra' }]) {
+      expect(verify({ ...td, domain: { ...td.domain, ...change } })).toThrow('invalid HL');
+    }
+    expect(
+      verify({ ...td, types: { ...td.types, [primaryType]: [...fields.slice(0, 3), { name: 'nonce', type: 'uint256' }] } }),
+    ).toThrow('invalid HL');
+  });
+
   it('refuses approvals that are off', () => {
     expect(check(approveAgentTypedData(), { type: 'cancel', all: true })).toThrow('only expected during setup or an order');
     expect(check(approveAgentTypedData({ network: 'Testnet' }), setup)).toThrow('different Hyperliquid network');

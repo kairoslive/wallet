@@ -319,6 +319,7 @@ test('shows positions and orders with market details, value and P&L', async ({ o
 
   const summary = page.getByTestId('positions-summary');
   await expect(summary).toContainText('Positions value', { timeout: 30_000 });
+  await page.getByRole('tab', { name: 'Orders' }).click();
   await expect(page.getByTestId('prediction-balance')).toContainText('$34.92');
 
   // Withdraw: amount with quick picks, destination and timing up front.
@@ -330,6 +331,7 @@ test('shows positions and orders with market details, value and P&L', async ({ o
   await expect(sheet).toContainText('About 1 hour');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/withdraw.png` });
   await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('tab', { name: 'Positions' }).click();
   const list = page.getByTestId('position-list');
   await expect(list).toContainText('Fed Decision in October?');
   await expect(list).toContainText('No change');
@@ -362,7 +364,7 @@ test('shows positions and orders with market details, value and P&L', async ({ o
   await page.getByTestId('sell-position').click();
   await expect(page.getByRole('tab', { name: 'Sell', selected: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('You hold 7.04 Yes')).toBeVisible();
-  await page.getByRole('button', { name: 'Max' }).click();
+  await page.getByRole('button', { name: '100%' }).click();
   await expect(page.getByLabel('Shares', { exact: true })).toHaveValue('7.04');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/sell-from-position.png` });
 
@@ -406,12 +408,10 @@ test('trades Predict.fun from the same wallet on a multi-venue node', async ({ o
         ],
       });
     }, base);
-    await page.goto(page.url().replace(/#.*/, '#/predict?tab=positions'));
+    await page.goto(page.url().replace(/#.*/, '#/predict?tab=orders'));
 
-    // Polymarket stays the main balance; Predict.fun trades from the wallet's own USDT on BNB Chain.
-    await expect(page.getByTestId('prediction-balance')).toContainText('$34.92', { timeout: 30_000 });
-    // Every venue is the same row under one total.
-    await expect(page.getByTestId('prediction-balance')).toContainText('$47.42');
+    await expect(page.getByTestId('prediction-balance')).toContainText('$47.42', { timeout: 30_000 });
+    await page.getByRole('button', { name: /venue balances/ }).click();
     // One line each: name and balance; the details live in the venue's sheet.
     await expect(page.getByTestId('venue-balance-polymarket')).toContainText('$34.92');
     const pf = page.getByTestId('venue-balance-predictfun');
@@ -424,9 +424,10 @@ test('trades Predict.fun from the same wallet on a multi-venue node', async ({ o
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/venue-sheet.png` });
     await page.keyboard.press('Escape');
 
-    // Its position reads its shares on BNB Chain (18 decimals) and carries the venue.
+    // Its position reads its shares on BNB Chain (18 decimals) without a visible venue badge.
+    await page.getByRole('tab', { name: 'Positions' }).click();
     const list = page.getByTestId('position-list');
-    const card = list.locator('.position-card', { has: page.locator('.venue-tag.predictfun') });
+    const card = list.locator('.position-card[data-venue="predictfun"]');
     await expect(card).toContainText('7.04 shares', { timeout: 30_000 });
     await expect(card).toContainText('Avg 20¢');
     await expect(list).toContainText('Fed Decision in October?');
@@ -439,11 +440,11 @@ test('trades Predict.fun from the same wallet on a multi-venue node', async ({ o
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     const held = page.getByTestId('your-position');
     await expect(held).toContainText('7.04 shares');
-    await held.getByRole('button', { name: 'Buy more' }).first().click();
+    // One held outcome: its actions sit in the dock under the chart.
+    await page.getByRole('button', { name: 'Buy more' }).first().click();
     await page.getByLabel('Order type').selectOption('limit');
     await page.getByLabel('Limit price (¢)').fill('5');
     await page.locator('#trade-amount').fill('1');
-    await page.getByTestId('review-order').click();
     await expect(page.getByTestId('first-order-setup')).toContainText('signs you in to the exchange and approves its contracts');
     await expect(page.getByText(/USDT$/).first()).toBeVisible();
     await page.waitForTimeout(500);
@@ -456,7 +457,8 @@ test('trades Predict.fun from the same wallet on a multi-venue node', async ({ o
     await page.getByRole('button', { name: 'Add funds' }).click();
     await expect(page.getByTestId('venue-sheet-predictfun').getByRole('button', { name: 'Get BNB' })).toBeVisible();
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/predictfun-needs-bnb.png`, fullPage: true });
-    await page.goto(page.url().replace(/#.*/, '#/predict?tab=positions'));
+    await page.goto(page.url().replace(/#.*/, '#/predict?tab=orders'));
+    await page.getByRole('button', { name: /venue balances/ }).click();
     await expect(page.getByTestId('venue-shortfall')).toHaveText('Add BNB');
     await expect(page.getByTestId('venue-balance-predictfun')).toContainText('$12.50');
     await page.getByTestId('venue-balance-predictfun').click();
@@ -490,8 +492,9 @@ test('trades Hyperliquid outcome markets from the wallet’s own Hyperliquid acc
         args: [{ apis: { ...state.result.settings.apis, kairosExecutionUrl: url, kairosDataUrl: url } }],
       });
     }, base);
-    await page.goto(page.url().replace(/#.*/, '#/predict?tab=positions'));
+    await page.goto(page.url().replace(/#.*/, '#/predict?tab=orders'));
 
+    await page.getByRole('button', { name: /venue balances/ }).click();
     const hl = page.getByTestId('venue-balance-hyperliquid');
     await expect(hl.getByTestId('venue-shortfall')).toHaveText('Add funds', { timeout: 30_000 });
     await expect(hl).not.toContainText('$0.00');
@@ -542,7 +545,6 @@ test('trades Hyperliquid outcome markets from the wallet’s own Hyperliquid acc
     await page.locator('#trade-amount').fill('1.99');
     // Whole shares only: $1.99 at 5¢ buys 39, not 39.8.
     await expect(page.getByText('39 shares at 5¢')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('review-order').click();
     await expect(page.getByTestId('first-order-setup')).toContainText("can't withdraw or transfer");
     await expect(page.getByText(/USDC$/).first()).toBeVisible();
     await page.waitForTimeout(500);
@@ -560,7 +562,7 @@ test('trades Hyperliquid outcome markets from the wallet’s own Hyperliquid acc
     await expect(page.getByText("This account can't trade here: portfolio margin accounts are not supported")).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page.getByTestId('review-order')).toHaveCount(0);
+    await expect(page.getByTestId('place-order')).toHaveCount(0);
   } finally {
     multiVenue = false;
     hlStatus = undefined;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  confirmedCandidates,
+  positionCandidates,
   filledTokensMissing,
   heldFromFills,
   lookupMarkets,
@@ -324,6 +326,37 @@ describe('positions from recent fills', () => {
     avgFillPrice: '0.92',
     created_at: '2026-11-22T06:43:00Z',
   };
+
+  it('only adds missing trader stats holdings verified by a current balance', () => {
+    const stats = [
+      { market_id: '0xabc', token_id: '11', size: '12', entry_price: '0.73' },
+      { token_id: '22', size: '8' },
+    ];
+    const rows = positionCandidates([...stats, ...stats], [buy], [], metas);
+    expect(rows).toHaveLength(2);
+    expect(confirmedCandidates(rows, new Map())).toEqual([]);
+    const balances = new Map([
+      ['11', 3],
+      ['22', 0],
+    ]);
+    const confirmed = confirmedCandidates(rows, balances);
+    expect(confirmed).toHaveLength(1);
+    expect(toPositionsView({ open: confirmed, resolved: [] }, metas).positions[0]).toMatchObject({
+      shares: 3,
+      avgPrice: 0.73,
+      outcome: 'Yes',
+    });
+    expect(heldFromFills([buy], confirmed, metas, balances)).toEqual([]);
+    expect(positionCandidates(stats, [], [{ tokenId: '11' }, { tokenId: '22', redeemable: true }], metas)).toEqual([]);
+  });
+
+  it('checks a filled token directly when metadata is missing, and matches HL aliases', () => {
+    const order = { ...buy, venue: 'hyperliquid', tokenId: '#70' };
+    expect(positionCandidates([], [order], [{ venue: 'hyperliquid', tokenId: '+70' }], new Map())).toEqual([]);
+    const rows = positionCandidates([], [order, { ...buy, tokenId: '12', filledSize: '0' }], [], new Map());
+    expect(rows).toHaveLength(1);
+    expect(confirmedCandidates(rows, new Map([['#70', 4]]))[0]).toMatchObject({ venue: 'hyperliquid', net_size: '4' });
+  });
 
   it('names the tokens of filled markets the index does not show', () => {
     expect(filledTokensMissing([buy], [], metas).sort()).toEqual(['11', '22']);

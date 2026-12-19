@@ -82,6 +82,10 @@ export interface VerifyContext {
   tokenId?: string;
   /** Refuse setup requests (approvals, ownership proofs, agent grants): a routed leg's venue is already set up. */
   noSetup?: boolean;
+  /** Only the dedicated, user-confirmed HL setup may request unified collateral. */
+  unifiedSetup?: boolean;
+  /** Consent for the current direct HL order's exact account-mode step. */
+  unifiedOrder?: boolean;
 }
 
 export interface TypedData {
@@ -119,6 +123,10 @@ export function verifySigningRequest(request: { method: string; params: unknown[
   }
   if (!td || typeof td !== 'object' || !td.domain || !td.types || !td.primaryType || !td.message) fail('malformed typed data');
   if (!Array.isArray(td.types[td.primaryType])) fail('the typed data does not declare its primary type');
+  if (td.primaryType === HL_UNIFIED) {
+    verifyUnifiedSetup(td, ctx, fail);
+    return td;
+  }
   // Check only what is signed: fields the types don't declare are left out of the hash, so drop them first.
   td.message = signedView(td.types, td.primaryType, td.message, fail) as Record<string, unknown>;
   if (ctx.action.type === 'combo') {
@@ -427,6 +435,65 @@ const HYPERLIQUID_CHAINS: Record<number, string> = { 42161: 'Mainnet', 421614: '
 export const HYPERLIQUID_MAX_BUILDER_FEE_PERCENT = 0.1;
 /** Taker fees plus the largest builder fee: what a perps → spot move may add on top of the order's cost. */
 const HYPERLIQUID_MAX_FEE_RATE = 0.011;
+
+export const HL_UNIFIED = 'HyperliquidTransaction:UserSetAbstraction';
+
+function verifyUnifiedSetup(td: TypedData, ctx: VerifyContext, fail: (reason: string) => never) {
+  const setup =
+    ctx.unifiedSetup && ctx.action.type === 'setup' && ctx.action.venues?.length === 1 && ctx.action.venues[0] === 'hyperliquid';
+  const order = ctx.unifiedOrder && ctx.action.type === 'order' && ctx.action.market.startsWith('hyperliquid:');
+  if (ctx.noSetup || (!setup && !order)) {
+    fail('HL requested an account mode change. Review unified account setup under Predictions → Buying power → HL.');
+  }
+  const { domain, types, message } = td;
+  const exact = (obj: object, ...keys: string[]) =>
+    Object.keys(obj).length === keys.length && keys.every((key) => Object.hasOwn(obj, key));
+  const schema = (name: string, expected: [string, string][]) => {
+    const fields = types[name];
+    return (
+      Array.isArray(fields) &&
+      fields.length === expected.length &&
+      expected.every(([field, type], i) => {
+        const entry = fields[i];
+        return entry && exact(entry, 'name', 'type') && entry.name === field && entry.type === type;
+      })
+    );
+  };
+  if (
+    !exact(td, 'domain', 'message', 'primaryType', 'types') ||
+    !exact(domain, 'chainId', 'name', 'verifyingContract', 'version') ||
+    domain.name !== 'HyperliquidSignTransaction' ||
+    domain.version !== '1' ||
+    domain.chainId !== 42161 ||
+    !same(domain.verifyingContract, ZERO_ADDRESS) ||
+    !exact(types, 'EIP712Domain', HL_UNIFIED) ||
+    !schema('EIP712Domain', [
+      ['name', 'string'],
+      ['version', 'string'],
+      ['chainId', 'uint256'],
+      ['verifyingContract', 'address'],
+    ]) ||
+    !schema(HL_UNIFIED, [
+      ['hyperliquidChain', 'string'],
+      ['user', 'address'],
+      ['abstraction', 'string'],
+      ['nonce', 'uint64'],
+    ])
+  ) {
+    fail('invalid HL unified account domain or schema');
+  }
+  if (
+    !exact(message, 'abstraction', 'hyperliquidChain', 'nonce', 'user') ||
+    message.hyperliquidChain !== 'Mainnet' ||
+    !same(message.user, ctx.wallet) ||
+    message.abstraction !== 'unifiedAccount' ||
+    typeof message.nonce !== 'number' ||
+    !Number.isSafeInteger(message.nonce) ||
+    message.nonce <= 0
+  ) {
+    fail('invalid HL unified account request');
+  }
+}
 
 /** The user-signed HyperCore actions setup and orders may ask for, with their exact fields. Nothing else is signed. */
 const HYPERLIQUID_USER_ACTIONS: Record<string, string[]> = {

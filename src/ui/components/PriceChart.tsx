@@ -43,9 +43,10 @@ export function PriceChart({
     );
   }
   const t0 = series[0].t;
-  // Candles: leave half a bucket at the end so the last body isn't cut off.
-  const bucket = candles && candles.length > 1 ? (candles[candles.length - 1].t - candles[0].t) / (candles.length - 1) : 0;
-  const t1 = series[series.length - 1].t + bucket / 2;
+  const t1 = series[series.length - 1].t;
+  // Omit inactive intervals in candle mode. Keep original timestamps for inspection.
+  const slot = W / series.length;
+  const candleX = (index: number) => (index + 0.5) * slot;
   const lows = candles ? candles.map((c) => c.low) : series.map((p) => p.price);
   const highs = candles ? candles.map((c) => c.high) : series.map((p) => p.price);
   // Pad the range so a flat line doesn't sit on the edge.
@@ -63,7 +64,9 @@ export function PriceChart({
   const last = series[series.length - 1];
   const pointAt = (e: PointerEvent) => {
     const r = plot.current!.getBoundingClientRect();
-    const t = t0 + ((e.clientX - r.left) / r.width) * (t1 - t0);
+    const fraction = (e.clientX - r.left) / r.width;
+    if (candles) return Math.max(0, Math.min(series.length - 1, Math.floor(fraction * series.length)));
+    const t = t0 + fraction * (t1 - t0);
     // Nearest point by time (series is sorted): binary search.
     let a = 0;
     let b = series.length - 1;
@@ -91,7 +94,8 @@ export function PriceChart({
   };
 
   const line = series.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.price).toFixed(1)}`).join(' ');
-  const body = Math.max(1, Math.min(8, ((bucket || (t1 - t0) / series.length) / Math.max(1, t1 - t0)) * W * 0.62));
+  const body = Math.max(1, slot * 0.7);
+  const cursorX = active && scrub !== undefined ? (candles ? candleX(scrub) : x(active.t)) : 0;
 
   return (
     <div className="price-chart-wrap">
@@ -146,9 +150,9 @@ export function PriceChart({
             />
           ))}
           {candles ? (
-            candles.map((c) => {
+            candles.map((c, i) => {
               const up = c.close >= c.open;
-              const cx = x(c.t);
+              const cx = candleX(i);
               const top = y(Math.max(c.open, c.close));
               const h = Math.max(1, Math.abs(y(c.open) - y(c.close)));
               const fill = up ? 'var(--yes)' : 'var(--no)';
@@ -183,11 +187,11 @@ export function PriceChart({
         </svg>
         {active ? (
           <>
-            <span className="price-chart-cursor" style={{ left: `${(x(active.t) / W) * 100}%` }} />
+            <span className="price-chart-cursor" style={{ left: `${(cursorX / W) * 100}%` }} />
             {!candles && (
               <span
                 className="price-chart-dot"
-                style={{ left: `${(x(active.t) / W) * 100}%`, top: `${(y(active.price) / H) * 100}%`, background: color }}
+                style={{ left: `${(cursorX / W) * 100}%`, top: `${(y(active.price) / H) * 100}%`, background: color }}
               />
             )}
           </>

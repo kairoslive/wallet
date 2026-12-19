@@ -53,7 +53,7 @@ A market buy on a question listed on several venues is split across them at the 
 
 ## Combos
 
-**Predictions → Combos** is available when the wallet API environment is Kairos Staging. Pick one outcome from each of 2–10 eligible Polymarket markets, enter a pUSD stake, and request a maker quote. The review shows the payout if every leg wins, the trading wallet debit, exchange and Kairos fees, and the price limit. Quotes last about five seconds, so confirming requests a fresh quote at or below the reviewed price cap. The wallet independently derives the combo token from the selected position IDs before it signs.
+**Predictions → Combos** is available on Kairos Production and Staging. Pick one outcome from each of 2–10 eligible Polymarket markets, enter a pUSD stake, and request a maker quote. The review shows the payout if every leg wins, the trading wallet debit, exchange and Kairos fees, and the price limit. Quotes last about five seconds, so confirming requests a fresh quote at or below the reviewed price cap. The wallet independently derives the combo token from the selected position IDs before it signs.
 
 **My combos** lists the wallet’s holdings and the resolution status of each leg. Request a cash-out quote for an open combo to sell the full position with a minimum net proceeds limit. When every leg wins and the position is redeemable, use **Redeem payout** to collect pUSD in the Polymarket trading wallet. If Polymarket does not confirm a trade, check My combos before trying again. [Kairos combo guide](https://docs.kairos.trade/wallets/combos)
 

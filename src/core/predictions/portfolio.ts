@@ -3,7 +3,7 @@ import { getJson, joinUrl, type Fetch } from '../http';
 import { parseUnits } from '../format';
 import { publicClient } from '../evm/client';
 import type { EvmNetwork } from '../types';
-import { CTF_ADDRESS, PREDICTFUN_CTFS } from './verify';
+import { CTF_ADDRESS, POSITION_MANAGER_ADDRESS, PREDICTFUN_CTFS } from './verify';
 import type { ApiRecord, KairosConfig } from './types';
 import { outcomeToken } from './hyperliquid';
 import { isVenue, marketKey, parseMarketKey, type Venue } from './venues';
@@ -56,6 +56,8 @@ export interface PositionView {
 }
 
 export interface PositionsView {
+  hlUnavailable?: boolean;
+  historyUnavailable?: boolean;
   positions: PositionView[];
   /** Positions sold down to nothing, newest first, with what they made or lost. */
   history: PositionView[];
@@ -252,11 +254,15 @@ function titles(meta: MarketMeta | undefined, fallback: string): { title: string
   return { title: meta.title || fallback };
 }
 
+function sameToken(meta: MarketMeta, id: string, tokenId?: string) {
+  return tokenId !== undefined && tokenKey(meta.venue, id) === tokenKey(meta.venue, tokenId);
+}
+
 function outcomeOf(meta: MarketMeta | undefined, r: ApiRecord): string {
   const named = str(r, 'outcome');
   if (named) return named;
   const tokenId = str(r, 'tokenId', 'token_id');
-  return meta?.tokens.find((t) => t.tokenId === tokenId)?.outcome ?? '—';
+  return meta?.tokens.find((t) => sameToken(meta, t.tokenId, tokenId))?.outcome ?? '—';
 }
 
 // ------------------------------------------------------------------ positions
@@ -293,7 +299,8 @@ export function toPositionsView(
         // A position with an imprecise amount remains visible without an action.
       }
     }
-    const price = state === 'won' ? 1 : state === 'lost' ? 0 : meta?.tokens.find((t) => t.tokenId === tokenId)?.price;
+    const price =
+      state === 'won' ? 1 : state === 'lost' ? 0 : meta?.tokens.find((t) => sameToken(meta, t.tokenId, tokenId))?.price;
     const cost = avgPrice !== undefined ? shares * avgPrice : undefined;
     const value = price !== undefined ? shares * price : undefined;
     const pnl = cost !== undefined && value !== undefined ? value - cost : undefined;
@@ -302,8 +309,8 @@ export function toPositionsView(
       venue: venueOf(meta, r),
       marketId: meta?.marketId,
       conditionId: meta?.conditionId,
-      ...titles(meta, 'Unknown market'),
-      image: meta?.image,
+      ...titles(meta, str(r, 'market_name') ?? 'Unknown market'),
+      image: meta?.image ?? str(r, 'icon'),
       outcome: outcomeOf(meta, r),
       shares,
       redemption,
@@ -346,9 +353,9 @@ export function toHistoryView(
   ];
   const history: PositionView[] = [];
   for (const r of rows) {
-    const tokenId = str(r, 'token_id');
+    const tokenId = str(r, 'token_id', 'tokenId');
     if (!tokenId || shown.has(tokenId)) continue;
-    const realizedPnl = num(r, 'realized_pnl');
+    const realizedPnl = num(r, 'realized_pnl', 'realizedPnl');
     // Nothing bought or sold leaves nothing to show.
     if (realizedPnl === undefined) continue;
     const meta = metaFor(metas, r);
@@ -356,17 +363,17 @@ export function toHistoryView(
     history.push({
       key: `${tokenId}:c`,
       venue: venueOf(meta, r),
-      marketId: meta?.marketId ?? str(r, 'market_id'),
+      marketId: meta?.marketId ?? recordMarket(r),
       conditionId: meta?.conditionId,
       ...titles(meta, fallback),
       image: meta?.image ?? str(r, 'icon'),
       outcome: outcomeOf(meta, r),
       shares: 0,
-      avgPrice: num(r, 'entry_price'),
+      avgPrice: num(r, 'entry_price', 'avgPrice', 'avg_price'),
       realizedPnl,
       state: 'closed',
       endDate: meta?.endDate,
-      closedAt: str(r, 'closed_at'),
+      closedAt: str(r, 'closed_at', 'closedAt'),
     });
   }
   // Newest first; rows without a close date go after, biggest result first.
@@ -431,8 +438,14 @@ export async function outcomeBalances(
   if (!ids.length) return out;
   const owner = getAddress(wallet);
   const { ctfs, decimals } = SHARE_CONTRACTS[venue];
+  // Protocol V2 position IDs encode the module in the high byte and the side
+  // in the low byte. Keep the legacy read for hash-based IDs with the same shape.
+  const contracts =
+    venue === 'polymarket' && ids.some((id) => /^0[123][0-9a-f]{60}0[01]$/.test(BigInt(id).toString(16).padStart(64, '0')))
+      ? [...ctfs, POSITION_MANAGER_ADDRESS]
+      : ctfs;
   const per = await Promise.all(
-    ctfs.map((address) =>
+    contracts.map((address) =>
       publicClient(network).readContract({
         address: address as `0x${string}`,
         abi: CTF_ABI,
@@ -450,6 +463,82 @@ export async function outcomeBalances(
 /** One form per outcome token: Hyperliquid names a token `#n`, `+n` or by its asset id. */
 const tokenKey = (venue: Venue | undefined, id: string) => (venue === 'hyperliquid' ? outcomeToken(id) : id);
 const filled = (r: ApiRecord) => num(r, 'filledSize', 'filled_quantity', 'filled_size', 'size_matched', 'filled') ?? 0;
+
+/** HIP-4 encodes a side as 10 * market id + side. Preserve the token
+ * when metadata is unavailable, without guessing the name or entry price. */
+export function hlHoldings(shares?: Map<string, number>): ApiRecord[] {
+  const rows: ApiRecord[] = [];
+  for (const [tokenId, size] of shares ?? []) {
+    const match = /^#(\d+)[01]$/.exec(tokenId);
+    if (!match || !Number.isFinite(size) || size < DUST_SHARES) continue;
+    rows.push({
+      venue: 'hyperliquid',
+      marketId: match[1],
+      tokenId,
+      net_size: String(size),
+      market_name: 'HL outcome ' + tokenId,
+    });
+  }
+  return rows;
+}
+
+export function missingHlHoldings(rows: ApiRecord[], indexed: ApiRecord[], metas: Map<string, MarketMeta>) {
+  return rows.filter((row) => {
+    const meta = metaFor(metas, row);
+    const token = meta?.tokens.find((t) => outcomeToken(t.tokenId) === row.tokenId);
+    return !indexed.some((r) => {
+      if (venueOf(metaFor(metas, r), r) !== 'hyperliquid') return false;
+      const id = str(r, 'tokenId', 'token_id');
+      if (id) return outcomeToken(id) === row.tokenId;
+      return (
+        recordMarket(r) === recordMarket(row) &&
+        (!token || !str(r, 'outcome') || token.outcome.toLowerCase() === str(r, 'outcome')?.toLowerCase())
+      );
+    });
+  });
+}
+
+/** Discover tokens even when the position index or market metadata lags. These
+ * rows are only candidates. Never count a historical fill as a current balance. */
+export function positionCandidates(
+  stats: ApiRecord[],
+  orders: ApiRecord[],
+  indexed: ApiRecord[],
+  metas: Map<string, MarketMeta>,
+) {
+  const seen = new Set<string>();
+  const rows: ApiRecord[] = [];
+  function add(r: ApiRecord, source: 'index' | 'stats' | 'order') {
+    const id = str(r, 'tokenId', 'token_id');
+    if (!id) return;
+    const meta = metaFor(metas, r);
+    const venue = venueOf(meta, r);
+    const key = venue + ':' + tokenKey(venue, id);
+    if (seen.has(key)) return;
+    if (source === 'stats' && (num(r, 'size', 'net_size', 'shares') ?? 0) < DUST_SHARES) return;
+    // With metadata, heldFromFills already checks every outcome of this market.
+    if (source === 'order' && (meta?.tokens.length || filled(r) <= 0 || str(r, 'side')?.toLowerCase() === 'sell')) return;
+    seen.add(key);
+    if (source === 'index') return;
+    rows.push({
+      ...r,
+      venue,
+      tokenId: id,
+      avg_price: source === 'stats' ? num(r, 'entry_price', 'avg_price') : num(r, 'avgFillPrice', 'avg_fill_price'),
+    });
+  }
+  for (const row of indexed) add(row, 'index');
+  for (const row of stats) add(row, 'stats');
+  for (const row of orders) add(row, 'order');
+  return rows;
+}
+
+export function confirmedCandidates(rows: ApiRecord[], balances: Map<string, number>) {
+  return withOnchainSizes(
+    rows.filter((r) => (balances.get(String(r.tokenId)) ?? 0) >= DUST_SHARES),
+    balances,
+  );
+}
 
 /** Outcome tokens of markets with a filled order that no indexed position (open or resolved) covers. */
 export function filledTokensMissing(orders: ApiRecord[], indexed: ApiRecord[], metas: Map<string, MarketMeta>): string[] {

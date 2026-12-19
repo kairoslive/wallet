@@ -13,11 +13,13 @@ export function OrderPulse() {
 
 interface Props {
   action: string;
+  /** Colours the track as the thumb travels: the outcome being traded. */
+  tone?: string;
   disabled?: boolean;
   onSubmit: () => Promise<void>;
 }
 
-export function SlideOrder({ action, disabled, onSubmit }: Props) {
+export function SlideOrder({ action, tone, disabled, onSubmit }: Props) {
   const drag = useRef<{ id: number; start: number; travel: number } | undefined>(undefined);
   const locked = useRef(false);
   const [progress, setProgress] = useState(0);
@@ -59,7 +61,7 @@ export function SlideOrder({ action, disabled, onSubmit }: Props) {
     <button
       type="button"
       data-testid="place-order"
-      className={`order-slide ${drag.current ? 'dragging' : ''}`}
+      className={`order-slide ${tone ?? ''} ${drag.current ? 'dragging' : ''} ${progress >= 0.94 ? 'ready' : ''}`}
       disabled={disabled || busy}
       aria-label={armed ? `Confirm ${action}` : `Slide to ${action}`}
       onPointerDown={(e) => {
@@ -98,13 +100,36 @@ export function SlideOrder({ action, disabled, onSubmit }: Props) {
         <OrderPulse />
       ) : (
         <>
-          <span className="slide-caption" style={{ opacity: 1 - progress }}>
+          <span className="slide-end" aria-hidden="true" style={{ opacity: Math.max(0, 1 - progress * 1.4) }}>
+            <Icon name="chevronRight" size={16} />
+            <Icon name="chevronRight" size={16} />
+          </span>
+          <span className="slide-caption" style={{ opacity: Math.max(0, 1 - progress * 2.6) }}>
             {armed ? 'Confirm ' : 'Slide to '}
             {action}
           </span>
+          <span className="slide-release" aria-hidden="true">
+            Release to {action}
+          </span>
           <span className="slide-path" style={{ transform: `translate3d(${progress * 100}%,0,0)` }}>
             <span className="slide-thumb">
-              <Icon name={progress >= 0.94 ? 'check' : 'chevronRight'} size={23} />
+              {progress >= 0.94 ? (
+                <Icon name="check" size={22} strokeWidth={2.3} />
+              ) : (
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M4 12h16m-7-7 7 7-7 7" />
+                </svg>
+              )}
             </span>
           </span>
         </>

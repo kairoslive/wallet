@@ -1,3 +1,4 @@
+import { venueName } from '../lib/venueName';
 import { SlideOrder } from './SlideOrder';
 import { MarketVenues } from './ContractVenues';
 import { useRef, useState } from 'react';
@@ -137,8 +138,8 @@ function FundedOrderSheet({
         {!plan ? (
           <>
             <div className="small muted">
-              Fund any shortfall from your wallet’s USDC, then place a limit order on {venue.name}. This single-venue order does
-              not use Smart Routing.
+              Fund any shortfall from your wallet’s USDC, then place a limit order on {venueName(market.venue)}. This single-venue
+              order does not use Smart Routing.
             </div>
             <Field label="Outcome" htmlFor="funded-outcome">
               <select id="funded-outcome" value={token} disabled={busy} onChange={(e) => setToken(e.target.value)}>
@@ -198,7 +199,7 @@ function FundedOrderSheet({
             <div className="trade-review">
               <Summary label="Order" value={`${plan.order.size} ${plan.order.outcome} shares`} />
               <Summary label="Limit price" value={`$${plan.order.price} per share`} />
-              <Summary label="Venue" value={venue.name} />
+              <Summary label="Venue" value={venueName(market.venue)} />
               <Summary
                 label="Maximum debit"
                 value={`${amount(plan.tradeBudget.maxDebitRaw, plan.tradeBudget.decimals)} ${venue.currency}`}

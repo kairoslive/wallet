@@ -539,7 +539,7 @@ export async function getPositions(cfg: KairosConfig, wallet: string, token: str
   );
   const p = res.positions;
   if (Array.isArray(p)) return { open: p, resolved: [] as ApiRecord[] };
-  return { open: p?.positions ?? [], resolved: p?.resolved ?? [] };
+  return { open: p?.positions ?? [], resolved: p?.resolved ?? [], ...(p?.closed?.length ? { closed: p.closed } : {}) };
 }
 
 /**

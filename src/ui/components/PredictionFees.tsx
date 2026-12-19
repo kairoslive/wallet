@@ -479,6 +479,24 @@ export function SettlePanel({
 
 // ------------------------------------------------------------------ a buy refused for unpaid fees
 
+/** Only suggest the relayed pUSD option when a separate deposit wallet is known.
+ * A user's selection or an existing settlement always wins. Never start a payment here. */
+function useFeeRails(summary?: FeeSummary) {
+  const { account, state } = useWallet();
+  const rails = (summary?.availableRails ?? []).filter(isDirectUnifiedFeeRail);
+  const holding = summary?.venues.find((v) => v.venue === 'polymarket')?.holdingWallet;
+  if (
+    state.settings.preferGasSponsorship !== false &&
+    account?.evmAddress &&
+    holding &&
+    !sameAddr(holding, account.evmAddress) &&
+    rails.includes('polygon:pusd')
+  ) {
+    return ['polygon:pusd' as const, ...rails.filter((r) => r !== 'polygon:pusd')];
+  }
+  return rails;
+}
+
 /**
  * A buy or transfer Kairos refused until fees are settled: supports both legacy per-venue debt and
  * unified Enterprise SOR debt. Pays on its own once within cooldown, then calls `onSettled` to retry.
@@ -495,8 +513,7 @@ export function FeeBlockedNotice({
   const fee: FeeBlock = error.fee ?? {};
   const isUnified = !!fee.unified;
   const feesQuery = useFees(isUnified ? accountId : undefined, STAGING_BUILD ? { refreshMs: 3000, ttl: 0 } : undefined);
-  const directRails = (feesQuery.data?.availableRails ?? []).filter(isDirectUnifiedFeeRail);
-  const rails: DirectUnifiedFeeRail[] = directRails;
+  const rails = useFeeRails(feesQuery.data);
   const settlement = feesQuery.data?.unifiedSettlement;
   const openUnifiedRail = settlement && !FINAL_SETTLEMENT.has(settlement.status) ? settlement.rail : undefined;
   const [selectedRail, setSelectedRail] = useState<DirectUnifiedFeeRail>(
@@ -659,6 +676,21 @@ export function EstimatedFeeRows({ fee, setupFirst, venue }: { fee?: EstimatedFe
   );
 }
 
+/** The same fee in a few words, for the line beside the control that signs the order. */
+export function feeBrief(fee: EstimatedFee | undefined, setupFirst?: boolean, venue?: Venue): string {
+  if (fee) return feeSplit(fee.kairosFee, fee.partnerFee);
+  return setupFirst ? 'Fees shown after setup' : venue === 'hyperliquid' ? 'Builder fee on fills' : 'No Kairos fees';
+}
+
+function feeSplit(kairos: string, partner: string) {
+  return `Est. Kairos ${formatExactUsd(kairos)}${Number(partner) > 0 ? ` · Partner ${formatExactUsd(partner)}` : ''}`;
+}
+
+export function sorFeeBrief(estimate: SorFeeEstimate) {
+  const split = feeSplit(estimate.estimatedKairosFeeUsd, estimate.estimatedPartnerFeeUsd);
+  return estimate.billingMode === 'sor_shadow' ? `Preview only · ${split}` : split;
+}
+
 const BENCHMARK_LABEL: Record<SorFeeEstimate['benchmarkKind'], string> = {
   second_best_venue: '2nd-best venue',
   reference_venue: 'Reference venue',
@@ -733,8 +765,7 @@ export function UnifiedFeeCard({ accountId, summary }: { accountId: string; summ
   const owedMicro = summary.unifiedOwedMicroUsd ? BigInt(summary.unifiedOwedMicroUsd) : 0n;
   const open =
     summary.unifiedSettlement && !FINAL_SETTLEMENT.has(summary.unifiedSettlement.status) ? summary.unifiedSettlement : undefined;
-  const directRails = (summary.availableRails ?? []).filter(isDirectUnifiedFeeRail);
-  const rails: DirectUnifiedFeeRail[] = directRails;
+  const rails = useFeeRails(summary);
   const openRail = open?.rail && isDirectUnifiedFeeRail(open.rail) ? open.rail : undefined;
   const [selectedRail, setSelectedRail] = useState<DirectUnifiedFeeRail>(openRail ?? rails[0]);
   const rail: DirectUnifiedFeeRail = openRail ?? (rails.includes(selectedRail) ? selectedRail : rails[0]);

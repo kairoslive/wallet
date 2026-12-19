@@ -27,5 +27,6 @@ export function defaultSettings(): Settings {
     slippageBps: 50,
     apis: { ...DEFAULT_APIS },
     hideZeroBalances: false,
+    preferGasSponsorship: true,
   };
 }

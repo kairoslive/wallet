@@ -15,6 +15,7 @@ import { AccountDetails } from './pages/AccountDetails';
 import { Settings } from './pages/Settings';
 import { Networks } from './pages/Networks';
 import { NetworkEdit } from './pages/NetworkEdit';
+import { GasSponsorship } from './pages/PaymasterCheck';
 import { ApiSettings } from './pages/ApiSettings';
 import { Security } from './pages/Security';
 import { ConnectedSites } from './pages/ConnectedSites';
@@ -44,6 +45,7 @@ const ROUTES: Record<string, () => ReactElement | null> = {
   '/settings/networks': Networks,
   '/settings/network': NetworkEdit,
   '/settings/apis': ApiSettings,
+  '/settings/gas': GasSponsorship,
   '/settings/security': Security,
   '/settings/sites': ConnectedSites,
   '/settings/contacts': Contacts,
@@ -109,7 +111,7 @@ export function App() {
           role="alert"
           style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 60, borderRadius: 0, justifyContent: 'space-between' }}
         >
-          <span>The wallet was updated. Reload to finish.</span>
+          <span>Wallet background is outdated. Reload the extension before trading.</span>
           <button className="btn small" onClick={() => chrome.runtime.reload()}>
             Reload
           </button>

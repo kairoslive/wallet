@@ -41,8 +41,6 @@ export interface MarketVenues {
   sides: MarketSide[];
   /** Live if any venue's book is live. */
   feed: FeedStatus;
-  /** The opened market's own book (the order book sheet shows it). */
-  primaryBook?: BookState;
   /** Every venue market of this question, the opened one first. */
   markets: { venue: Venue; key: string; detail?: MarketDetail }[];
 }
@@ -146,7 +144,6 @@ export function useMarketVenues(market: MarketDetail | undefined, link: MarketLi
     return {
       sides,
       feed,
-      primaryBook: primaryFeed?.book,
       markets: [
         { venue: market.venue, key: market.marketId, detail: market },
         ...others.map((o) => ({ venue: o.venue, key: o.key, detail: details[o.key] })),

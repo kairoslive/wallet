@@ -486,7 +486,8 @@ const go = (page: Page, hash: string) => page.goto(page.url().replace(/#.*/, `#$
 
 test('shows what is owed per network, against the limit that stops buys', async ({ openWallet }) => {
   const page = await setUp(openWallet);
-  await go(page, '/predict?tab=positions');
+  await go(page, '/predict?tab=orders');
+  await page.getByRole('button', { name: 'More trading options' }).click();
   await expect(page.getByTestId('fees-open')).toHaveText('Fees · $13.42', { timeout: 30_000 });
   await page.getByTestId('fees-open').click();
 
@@ -563,9 +564,14 @@ test('pays the fees by itself when a buy is refused for them, then shows the buy
   await page.getByLabel('Order type').selectOption('limit');
   await page.getByLabel('Limit price (¢)').fill('50');
   await page.locator('#trade-amount').fill('5');
-  await page.getByTestId('review-order').click();
 
-  // The refusal is paid off as a second payment, with no click, and the buy is asked for again once.
+  // Typing prices the order, and pricing is refused for the fees: nothing is paid until the user asks.
+  await expect(page.getByTestId('fee-hold')).toContainText('$10.42', { timeout: 20_000 });
+  await expect(page.getByTestId('fee-blocked')).toHaveCount(0);
+  expect(settlements).toHaveLength(0);
+  await page.getByRole('button', { name: 'Settle fees' }).click();
+
+  // Then the refusal is paid off as a second payment, and the buy is asked for again once.
   await expect(page.getByTestId('fee-blocked')).toContainText('You owe $10.42 in trading fees', { timeout: 20_000 });
   await expect(page.getByTestId('fee-blocked').getByTestId('settle-approve')).toHaveCount(0);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/fees-blocked-buy.png` });
@@ -596,7 +602,6 @@ test('pays a trade’s fee by itself right after the order is placed', async ({ 
   await page.getByLabel('Order type').selectOption('limit');
   await page.getByLabel('Limit price (¢)').fill('50');
   await page.locator('#trade-amount').fill('5');
-  await page.getByTestId('review-order').click();
   await expect(page.getByTestId('estimated-fee')).toContainText('paid right after', { timeout: 30_000 });
   await expect(page.getByTestId('place-order')).toBeEnabled();
   await page.getByTestId('place-order').press('Enter');

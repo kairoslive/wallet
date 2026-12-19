@@ -115,6 +115,7 @@ export interface QueryOptions {
 export interface QueryResult<T> {
   data: T | undefined;
   error: string | undefined;
+  refreshError?: string;
   /** True only while there is nothing to show yet. */
   loading: boolean;
   /** A refresh is running behind data already shown. */
@@ -168,6 +169,7 @@ export function useQuery<T>(key: string | undefined, fn: () => Promise<T>, opts:
   return {
     data: snap.data as T | undefined,
     error: snap.data === undefined ? snap.error : undefined,
+    refreshError: snap.data !== undefined ? snap.error : undefined,
     loading: snap.data === undefined && !snap.error,
     refreshing: snap.inflight && snap.data !== undefined,
     reload,

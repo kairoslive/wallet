@@ -3,7 +3,7 @@ import { contractKeys, contractLink, type ContractRef, type MarketLink } from '.
 import type { OrderView, PositionsView } from '../../core/predictions/portfolio';
 import type { Candle, MarketDetail, MarketRules, PricePoint, TradingStatus } from '../../core/predictions/types';
 import { api } from './api';
-import { invalidate, prefetch, useQuery, type QueryOptions } from './query';
+import { getQueryData, invalidate, prefetch, useQuery, type QueryOptions } from './query';
 
 /**
  * Prediction reads through the shared query cache: one request per key however many components
@@ -84,10 +84,30 @@ export function useHoldings(accountId: string | undefined, id: string | undefine
   );
 }
 
-export function usePositions(accountId: string | undefined) {
-  return useQuery<PositionsView>(accountId && keys.positions(accountId), () => api.predictionPositions(accountId!), {
-    ttl: 20_000,
-  });
+export function usePositions(accountId: string | undefined, activeTab = false) {
+  const key = accountId && keys.positions(accountId);
+  return useQuery<PositionsView>(
+    key,
+    async () => {
+      const next = await api.predictionPositions(accountId!);
+      if (!next.historyUnavailable || !key) return next;
+      // A partial refresh can still have fresh balances. Keep only this account's
+      // previous closed rows, excluding any outcomes now open or resolved.
+      const prior = getQueryData<PositionsView>(key);
+      if (!prior?.history.length) return next;
+      const shown = new Set([...next.positions, ...next.history].map((p) => p.key.split(':')[0]));
+      const retained = prior.history.filter((p) => !shown.has(p.key.split(':')[0]));
+      return {
+        ...next,
+        history: [...next.history, ...retained],
+        totals: { ...next.totals, realized: next.totals.realized ?? prior.totals.realized },
+      };
+    },
+    {
+      ttl: activeTab ? 500 : 20_000,
+      refreshMs: activeTab ? 15_000 : undefined,
+    },
+  );
 }
 
 export function useOrders(accountId: string | undefined, open: boolean) {
