@@ -11,7 +11,7 @@ import { prefetchMarket } from '../lib/predictQueries';
 import { prefetch, useQuery } from '../lib/query';
 import { back, navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
-import { CATEGORIES as TOPICS, type Subcategory } from '../../core/predictions/client';
+import { CATEGORIES as TOPICS, discoverSubcategories, type Subcategory } from '../../core/predictions/client';
 import { cents, ListSkeleton, MarketResults } from './Predict';
 
 const DISCOVER = '/predict/discover';
@@ -107,15 +107,25 @@ export function PredictDiscover() {
   const enabled = wallet.settings.apis.kairosEnabled;
   const topic = TOPICS.find((t) => t === route.query.get('topic')) ?? 'all';
   const days = TIME_FILTERS.find((filter) => String(filter.days) === route.query.get('days'))?.days ?? 1;
+  const dataUrl = wallet.settings.apis.kairosDataUrl;
   const {
-    data: items,
+    data: topics,
     error,
     reload,
   } = useQuery(
-    enabled && topic !== 'all' ? `p/subcategories/${wallet.settings.apis.kairosDataUrl}/${topic}` : undefined,
-    () => api.predictionSubcategories(topic),
+    enabled && topic !== 'all' ? `p/subcategories/${dataUrl}/${topic}` : undefined,
+    async () => {
+      try {
+        return { items: await api.predictionSubcategories(topic) };
+      } catch {
+        // A hot-reloaded panel can outlive the worker's API. Older workers also ignore
+        // the subcategory parameter, so use the same public client for filtered pages.
+        return { items: await discoverSubcategories({ dataUrl }, topic), directUrl: dataUrl };
+      }
+    },
     { ttl: 300_000 },
   );
+  const items = topics?.items;
   const subcategory = items?.find((item) => item.slug === route.query.get('subcategory'))?.slug;
   const explore = (nextTopic: string, nextDays: number, slug?: string) =>
     navigate(DISCOVER, { topic: nextTopic, days: String(nextDays), subcategory: slug }, true);
@@ -151,9 +161,12 @@ export function PredictDiscover() {
             {items?.length ? (
               <Subtopics key={topic} items={items} selected={subcategory} choose={(slug) => explore(topic, days, slug)} />
             ) : error ? (
-              <button className="link-btn" onClick={() => void reload()}>
-                Retry subcategories
-              </button>
+              <div className="small muted" role="status">
+                Subcategories unavailable. {error}{' '}
+                <button className="link-btn" onClick={() => void reload()}>
+                  Retry
+                </button>
+              </div>
             ) : null}
             <div className="discovery-options">
               <div className="discovery-time" role="group" aria-label="Time remaining">
@@ -174,7 +187,13 @@ export function PredictDiscover() {
             </div>
           </div>
           <div key={`${topic}|${subcategory ?? ''}|${days}`} className="screen-body discovery-feed">
-            <MarketResults venue="all" category={topic} days={days} subcategory={subcategory} />
+            <MarketResults
+              venue="all"
+              category={topic}
+              days={days}
+              subcategory={subcategory}
+              directUrl={subcategory ? topics?.directUrl : undefined}
+            />
           </div>
         </>
       )}

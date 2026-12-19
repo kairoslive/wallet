@@ -38,7 +38,10 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
             initialized: true,
             unlocked: true,
             accounts: [{ id: 'sample', name: 'Account', evmAddress: '0x1234567890123456' }],
-            settings: { networks: [], apis: { kairosEnabled: true, kairosExecutionUrl: 'https://example.org' } },
+            settings: {
+              networks: [],
+              apis: { kairosEnabled: true, kairosDataUrl: 'https://data.example.org', kairosExecutionUrl: 'https://example.org' },
+            },
           };
         case 'predictionStatus':
           return {
@@ -143,7 +146,11 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
     };
     Object.assign(chrome.runtime, {
       sendMessage: async (msg: { method: string; args: { venue?: string; category?: string; outcomeIndex?: number }[] }) =>
-        msg.method === 'buildId' ? send(msg) : { ok: true, result: data(msg.method, msg.args) },
+        msg.method === 'predictionSubcategories' && String(msg.args[0]) === 'culture'
+          ? { ok: false, error: 'Unknown method predictionSubcategories' }
+          : msg.method === 'buildId'
+            ? send(msg)
+            : { ok: true, result: data(msg.method, msg.args) },
     });
   });
   const page = await openWallet('/predict');
@@ -179,6 +186,31 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
     await expect(panel.getByRole('button', { name: 'Search markets' })).toBeInViewport();
     if (process.env.SHOTS_DIR) await panel.screenshot({ path: process.env.SHOTS_DIR + '/discover-' + width + '.png' });
   }
+  // A pre-update worker rejects the new method and ignores subcategory filters.
+  await panel.route('https://data.example.org/api/markets/discover/v2**', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/subcategories') && url.searchParams.get('category') === 'culture') {
+      return route.fulfill({ json: { subcategories: [{ name: 'Movies', slug: 'movies' }] } });
+    }
+    const movies = url.searchParams.get('subcategory') === 'movies' && url.searchParams.get('provider') === 'polymarket';
+    return route.fulfill({
+      json: {
+        markets: movies
+          ? [
+              {
+                id: 'film',
+                title: 'Best picture',
+                condition_id: 'film',
+                expiration: new Date(Date.now() + 864000000).toISOString(),
+              },
+            ]
+          : [],
+      },
+    });
+  });
+  await panel.getByRole('button', { name: 'Culture', exact: true }).click();
+  await panel.getByRole('button', { name: 'Movies', exact: true }).click();
+  await expect(panel.getByText('Best picture')).toBeVisible();
   await panel.close();
   await expect(list.getByRole('button')).toHaveCount(5);
   await expect(list.getByText(/Bitcoin/)).toHaveCount(0);

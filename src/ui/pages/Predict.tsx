@@ -10,7 +10,7 @@ import { VENUE_INFO, VENUES, type Venue } from '../../core/predictions/venues';
 import type { OrderView, PositionView } from '../../core/predictions/portfolio';
 import type { RecoveryState } from '../../core/predictions/recovery';
 import type { Category } from '../../core/predictions/client';
-import { CATEGORIES } from '../../core/predictions/client';
+import { CATEGORIES, discoverMarkets } from '../../core/predictions/client';
 import { formatAmount, shortAddress } from '../../core/format';
 import { floorTo } from '../../core/predictions/router';
 import { api } from '../lib/api';
@@ -1227,11 +1227,15 @@ async function marketPage(
   q: { category: Category; subcategory?: string; expirationAfter?: string },
   loaded: PredictionEvent[],
   discovery = false,
+  directUrl?: string,
 ): Promise<{ events: PredictionEvent[]; exhausted: Venue[] }> {
   const venues = filter === 'all' ? VENUES : [filter];
   const limit = filter === 'all' && !discovery ? ALL_PAGE : PAGE;
   const pages = await Promise.allSettled(
-    venues.map((venue) => api.predictionMarkets({ venue, ...q, limit, offset: loaded.filter((e) => e.venue === venue).length })),
+    venues.map((venue) => {
+      const query = { venue, ...q, limit, offset: loaded.filter((e) => e.venue === venue).length };
+      return directUrl ? discoverMarkets({ dataUrl: directUrl }, query) : api.predictionMarkets(query);
+    }),
   );
   // One venue being down shouldn't hide the others; with nothing at all, say why.
   if (pages.every((p) => p.status === 'rejected')) throw (pages[0] as PromiseRejectedResult).reason;
@@ -1330,15 +1334,17 @@ export function MarketResults({
   category,
   days,
   subcategory,
+  directUrl,
 }: {
   venue: VenueFilter;
   category: Category;
   days?: number;
   subcategory?: string;
+  directUrl?: string;
 }) {
   // Keep the same cutoff across pages. Discover remounts the list when its filters change.
   const [expirationAfter] = useState(() => (days ? new Date(Date.now() + days * 86_400_000).toISOString() : undefined));
-  const cacheKey = `${venue}|${category}|${days ?? 'markets'}|${subcategory ?? ''}`;
+  const cacheKey = `${venue}|${category}|${days ?? 'markets'}|${subcategory ?? ''}|${directUrl ?? ''}`;
   const raw = useRef<PredictionEvent[]>([]);
   const discovery = days !== undefined;
   const [events, setEvents] = useState<ListEvent[] | undefined>(() => listCache.get(cacheKey));
@@ -1349,7 +1355,7 @@ export function MarketResults({
 
   useEffect(() => {
     let stale = false;
-    marketPage(venue, { category, subcategory, expirationAfter }, [], discovery)
+    marketPage(venue, { category, subcategory, expirationAfter }, [], discovery, directUrl)
       .then(async (page) => {
         if (stale) return;
         raw.current = page.events;
@@ -1365,13 +1371,13 @@ export function MarketResults({
     return () => {
       stale = true;
     };
-  }, [venue, category, cacheKey, discovery, subcategory, expirationAfter]);
+  }, [venue, category, cacheKey, discovery, subcategory, expirationAfter, directUrl]);
 
   const more = async () => {
     setLoadingMore(true);
     setError(undefined);
     try {
-      const page = await marketPage(venue, { category, subcategory, expirationAfter }, raw.current, discovery);
+      const page = await marketPage(venue, { category, subcategory, expirationAfter }, raw.current, discovery, directUrl);
       raw.current = [...raw.current, ...page.events];
       cacheEvents(page.events);
       const links = await withLinks(page.events);

@@ -66,7 +66,11 @@ export interface Subcategory {
   name: string;
 }
 
-export async function discoverSubcategories(cfg: KairosConfig, category: Category, fetchFn?: Fetch): Promise<Subcategory[]> {
+export async function discoverSubcategories(
+  cfg: Pick<KairosConfig, 'dataUrl'>,
+  category: Category,
+  fetchFn?: Fetch,
+): Promise<Subcategory[]> {
   if (category === 'all') return [];
   const res = await getJson<{ subcategories: Subcategory[] }>(
     joinUrl(cfg.dataUrl, `api/markets/discover/v2/subcategories?${qs({ category })}`),
@@ -90,7 +94,11 @@ export interface DiscoverQuery {
 }
 
 /** Event-grouped, sorted market list (Kairos data API, public route). */
-export async function discoverMarkets(cfg: KairosConfig, q: DiscoverQuery, fetchFn?: Fetch): Promise<PredictionEvent[]> {
+export async function discoverMarkets(
+  cfg: Pick<KairosConfig, 'dataUrl'>,
+  q: DiscoverQuery,
+  fetchFn?: Fetch,
+): Promise<PredictionEvent[]> {
   const venue = q.venue ?? 'polymarket';
   const res = await getJson<{ markets: DiscoverMarket[] }>(
     joinUrl(
