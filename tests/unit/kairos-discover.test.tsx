@@ -8,6 +8,8 @@ import { catalogEvent, catalogPage, matchedMarket } from '../helpers/kairos-cata
 
 const { api } = vi.hoisted(() => ({
   api: {
+    predictionMarkets: vi.fn(),
+    predictionLinks: vi.fn(async () => ({})),
     predictionCatalog: vi.fn(),
     predictionCatalogEvent: vi.fn(),
     predictionMatchedMarket: vi.fn(),
@@ -84,7 +86,7 @@ it('filters and pages matched events, then opens the selected canonical side in 
     balance: '0',
     venues: { hyperliquid: { ready: true, next: null, balance: '99' } },
   });
-  window.history.replaceState(null, '', '#/predict/discover');
+  window.history.replaceState(null, '', '#/predict/discover?view=matched');
   render(
     <RouterProvider>
       <Routes />
@@ -128,4 +130,71 @@ it('filters and pages matched events, then opens the selected canonical side in 
   await waitFor(() =>
     expect(api.predictionPriceHistory).toHaveBeenCalledWith('hyperliquid:35891', expect.objectContaining({ outcomeIndex: 1 })),
   );
+});
+
+it('opens with longer markets across topics and keeps short markets and matched events accessible', async () => {
+  const event = (title: string, category: string, hours: number) => ({
+    id: title,
+    title,
+    category,
+    venue: 'polymarket',
+    expiration: new Date(Date.now() + hours * 3600000).toISOString(),
+    outcomes: [{ marketId: title, title, price: 0.5 }],
+  });
+  const markets = [
+    event('Next five minutes', 'crypto', 0.08),
+    event('Expired', 'world', -1),
+    event('Race one', 'sports', 50),
+    event('Race two', 'sports', 200),
+    event('Election', 'politics', 900),
+  ];
+  api.predictionMarkets.mockImplementation(async ({ venue, category }) =>
+    venue === 'polymarket' ? markets.filter((e) => category === 'all' || e.category === category) : [],
+  );
+  api.predictionCatalog.mockResolvedValue(catalogPage);
+  window.history.replaceState(null, '', '#/predict/discover');
+  render(
+    <RouterProvider>
+      <Routes />
+    </RouterProvider>,
+  );
+  await screen.findByText('Election');
+  const rows = () =>
+    Array.from(screen.getByTestId('market-list').querySelectorAll('.market-row-title'), (node) => node.textContent);
+  expect(rows()).toEqual(['Race one', 'Election', 'Race two']);
+  const time = screen.getByLabelText('Time remaining');
+  fireEvent.change(time, { target: { value: '7' } });
+  await waitFor(() => expect(rows()).toEqual(['Race two', 'Election']));
+  fireEvent.change(time, { target: { value: '30' } });
+  await waitFor(() => expect(rows()).toEqual(['Election']));
+  fireEvent.change(time, { target: { value: '0' } });
+  await screen.findByText('Next five minutes');
+  expect(screen.queryByText('Expired')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Topic'), { target: { value: 'politics' } });
+  await waitFor(() => expect(rows()).toEqual(['Election']));
+  fireEvent.click(screen.getByRole('button', { name: 'Matched events' }));
+  await screen.findByRole('textbox', { name: 'Search matched events' });
+});
+
+it('can page past short contracts without resetting the venue offset', async () => {
+  api.predictionMarkets.mockImplementation(async ({ venue, limit, offset }) => {
+    if (venue !== 'polymarket') return [];
+    return Array.from({ length: offset ? 1 : limit }, (_, i) => ({
+      venue,
+      id: String(offset + i),
+      title: offset ? 'Long-term forecast' : 'Short contract',
+      expiration: new Date(Date.now() + (offset ? 90 * 86400000 : 60000)).toISOString(),
+      outcomes: [{ marketId: String(offset + i), title: 'Yes', price: 0.5 }],
+    }));
+  });
+  window.history.replaceState(null, '', '#/predict/discover?topic=finance');
+  render(
+    <RouterProvider>
+      <Routes />
+    </RouterProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+  await screen.findByText('Long-term forecast');
+  expect(screen.queryByText('Short contract')).toBeNull();
+  expect(api.predictionMarkets).toHaveBeenCalledWith(expect.objectContaining({ venue: 'polymarket', offset: 30 }));
 });

@@ -21,7 +21,8 @@ import { prefetchMarket, useTradingStatus } from '../lib/predictQueries';
 import { fetchQuery, getQueryData, prefetch, setQueryData, useQuery } from '../lib/query';
 import { back, navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
-import { cents, ListSkeleton, venueStatus } from './Predict';
+import { CATEGORIES as TOPICS } from '../../core/predictions/client';
+import { cents, ListSkeleton, MarketResults, venueStatus } from './Predict';
 
 const DISCOVER = '/predict/discover';
 const EVENT = `${DISCOVER}/event`;
@@ -85,6 +86,7 @@ function saveBrowse(q: string, state: keyof typeof STATES, f: Filters) {
   navigate(
     DISCOVER,
     {
+      view: 'matched',
       q: q || undefined,
       status: state !== 'all' ? state : undefined,
       category: f.category,
@@ -166,6 +168,12 @@ export function PredictDiscover() {
   const route = useRoute();
   const url = wallet.settings.apis.kairosMarketDataUrl;
   const enabled = wallet.settings.apis.kairosEnabled;
+  const matched =
+    route.query.get('view') === 'matched' ||
+    ['status', 'q', 'category', 'ready', 'sort', 'venues'].some((k) => route.query.has(k));
+  const topic = TOPICS.find((t) => t === route.query.get('topic')) ?? 'all';
+  const days = [0, 1, 7, 30].find((d) => String(d) === route.query.get('days')) ?? 1;
+  const explore = (nextTopic: string, nextDays: number) => navigate(DISCOVER, { topic: nextTopic, days: String(nextDays) }, true);
   const q = route.query.get('q') ?? '';
   const [search, setSearch] = useState(q);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -217,6 +225,31 @@ export function PredictDiscover() {
           </button>
         }
       />
+      {enabled && (
+        <div className="segmented discovery-mode" role="group" aria-label="Discovery feed">
+          <button
+            className={!matched ? 'active' : ''}
+            aria-pressed={!matched}
+            onClick={() => {
+              clearTimeout(searchTimer.current);
+              setSearch('');
+              setShowSearchLimit(false);
+              explore(topic, days);
+            }}
+          >
+            Explore
+          </button>
+          <button
+            className={matched ? 'active' : ''}
+            aria-pressed={matched}
+            onClick={() => {
+              if (!matched) navigate(DISCOVER, { view: 'matched' }, true);
+            }}
+          >
+            Matched events
+          </button>
+        </div>
+      )}
       {!enabled ? (
         <div className="screen-body">
           <Empty title="Prediction markets are off">
@@ -225,6 +258,37 @@ export function PredictDiscover() {
             </button>
           </Empty>
         </div>
+      ) : !matched ? (
+        <>
+          <div className="catalog-controls">
+            <div className="discovery-options">
+              <select className="input" aria-label="Topic" value={topic} onChange={(e) => explore(e.target.value, days)}>
+                {TOPICS.map((t) => (
+                  <option key={t} value={t}>
+                    {t === 'all' ? 'All topics' : categoryLabel(t)}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="input"
+                aria-label="Time remaining"
+                value={days}
+                onChange={(e) => explore(topic, Number(e.target.value))}
+              >
+                <option value={1}>24h+ left</option>
+                <option value={7}>7 days+ left</option>
+                <option value={30}>30 days+ left</option>
+                <option value={0}>Any time</option>
+              </select>
+              <button className="icon-btn" aria-label="Search markets" onClick={() => navigate('/predict/search')}>
+                <Icon name="search" size={16} />
+              </button>
+            </div>
+          </div>
+          <div key={topic} className="screen-body discovery-feed">
+            <MarketResults venue="all" category={topic} days={days} />
+          </div>
+        </>
       ) : (
         <>
           <div className="catalog-controls">

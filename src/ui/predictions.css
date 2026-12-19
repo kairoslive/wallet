@@ -400,3 +400,23 @@
     grid-column: 1;
   }
 }
+
+.discovery-mode {
+  margin: 0 var(--gutter) 10px;
+  flex-shrink: 0;
+}
+.discovery-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.discovery-options select {
+  min-width: 0;
+  height: 34px;
+  font-size: 12px;
+  padding: 0 6px;
+}
+.discovery-feed {
+  padding-top: 12px;
+}

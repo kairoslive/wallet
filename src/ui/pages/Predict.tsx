@@ -1226,9 +1226,10 @@ async function marketPage(
   filter: VenueFilter,
   q: { category: Category; search: string },
   loaded: PredictionEvent[],
+  discovery = false,
 ): Promise<{ events: PredictionEvent[]; exhausted: Venue[] }> {
   const venues = filter === 'all' ? VENUES : [filter];
-  const limit = filter === 'all' ? ALL_PAGE : PAGE;
+  const limit = filter === 'all' && !discovery ? ALL_PAGE : PAGE;
   const pages = await Promise.allSettled(
     venues.map((venue) => api.predictionMarkets({ venue, ...q, limit, offset: loaded.filter((e) => e.venue === venue).length })),
   );
@@ -1308,8 +1309,26 @@ function categoryName(c: Category) {
   return c === 'all' ? 'Trending' : c[0].toUpperCase() + c.slice(1);
 }
 
-function MarketResults({ venue, category }: { venue: VenueFilter; category: Category }) {
-  const cacheKey = `${venue}|${category}`;
+/** Keep the highest-volume result from each topic ahead of repeats from a single topic. */
+function discoveryRows(events: ListEvent[], days: number) {
+  const cutoff = Date.now() + days * 86_400_000;
+  const rounds: ListEvent[][] = [];
+  const seen = new Map<string, number>();
+  for (const event of events) {
+    const end = Date.parse(event.expiration ?? '');
+    if (Number.isFinite(end) ? end <= cutoff : days > 0) continue;
+    const topic = event.category?.toLowerCase() || 'other';
+    const index = seen.get(topic) ?? 0;
+    (rounds[index] ??= []).push(event);
+    seen.set(topic, index + 1);
+  }
+  return rounds.flat();
+}
+
+export function MarketResults({ venue, category, days }: { venue: VenueFilter; category: Category; days?: number }) {
+  const cacheKey = `${venue}|${category}|${days === undefined ? 'markets' : 'discover'}`;
+  const raw = useRef<PredictionEvent[]>([]);
+  const discovery = days !== undefined;
   const [events, setEvents] = useState<ListEvent[] | undefined>(() => listCache.get(cacheKey));
   const [error, setError] = useState<string>();
   const [loadingMore, setLoadingMore] = useState(false);
@@ -1318,9 +1337,10 @@ function MarketResults({ venue, category }: { venue: VenueFilter; category: Cate
 
   useEffect(() => {
     let stale = false;
-    marketPage(venue, { category, search: '' }, [])
+    marketPage(venue, { category, search: '' }, [], discovery)
       .then(async (page) => {
         if (stale) return;
+        raw.current = page.events;
         cacheEvents(page.events);
         if (!listCache.has(cacheKey)) setEvents(page.events);
         setExhausted(page.exhausted);
@@ -1333,13 +1353,14 @@ function MarketResults({ venue, category }: { venue: VenueFilter; category: Cate
     return () => {
       stale = true;
     };
-  }, [venue, category, cacheKey]);
+  }, [venue, category, cacheKey, discovery]);
 
   const more = async () => {
     setLoadingMore(true);
     setError(undefined);
     try {
-      const page = await marketPage(venue, { category, search: '' }, events ?? []);
+      const page = await marketPage(venue, { category, search: '' }, raw.current, discovery);
+      raw.current = [...raw.current, ...page.events];
       cacheEvents(page.events);
       const links = await withLinks(page.events);
       // Appended, not re-sorted, so rows already on screen stay put.
@@ -1356,7 +1377,8 @@ function MarketResults({ venue, category }: { venue: VenueFilter; category: Cate
     }
   };
 
-  const listed = events?.filter((e) => e.outcomes.length);
+  const valid = events?.filter((e) => e.outcomes.length);
+  const listed = valid && days !== undefined ? discoveryRows(valid, days) : valid;
   return (
     <div className="prediction-results">
       <div className="prediction-columns label">
@@ -1365,10 +1387,14 @@ function MarketResults({ venue, category }: { venue: VenueFilter; category: Cate
       </div>
       <ErrorNote error={error} />
       {!events && !error && <ListSkeleton />}
-      {listed && !listed.length && <Empty title="No markets found">Try another category.</Empty>}
+      {listed && !listed.length && (
+        <Empty title="No markets found">
+          {discovery ? 'Try a shorter time frame or another topic.' : 'Try another category.'}
+        </Empty>
+      )}
       <div className="list" data-testid="market-list">
         {listed?.map((e) => (
-          <EventRow key={e.linkId ?? e.id} event={e} />
+          <EventRow key={e.linkId ?? e.id} event={e} discovery={discovery} />
         ))}
       </div>
       {events && events.length > 0 && !done && (
@@ -1397,15 +1423,22 @@ export function ListSkeleton({ rows = 6 }: { rows?: number }) {
   );
 }
 
-function EventRow({ event }: { event: ListEvent }) {
+function EventRow({ event, discovery }: { event: ListEvent; discovery: boolean }) {
   const single = event.outcomes.length === 1;
   const lead = leadingOutcome(event);
   const outcome = single ? (event.sides?.[0] ?? 'Yes') : (lead.label ?? lead.title);
   const ends = event.expiration ? Date.parse(event.expiration) : NaN;
   const details = [
+    discovery && event.category && event.category !== 'all' && event.category,
+    discovery &&
+      Number.isFinite(ends) &&
+      'Ends ' + new Date(ends).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
     event.volume24h != null && `${compactUsd(event.volume24h)} vol 24h`,
     !single && `${event.outcomes.length} outcomes`,
-    single && Number.isFinite(ends) && 'Ends ' + new Date(ends).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+    !discovery &&
+      single &&
+      Number.isFinite(ends) &&
+      'Ends ' + new Date(ends).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
     single && event.sides?.join(' vs '),
   ]
     .filter(Boolean)

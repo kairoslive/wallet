@@ -18,7 +18,7 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
       id: 'event' + i,
       venue: 'polymarket',
       volume24h: [2100000, 1600000, 870000, 310000, 190000, 11000][i],
-      expiration: '2027-01-29T12:00:00Z',
+      expiration: new Date(Date.now() + (i === 0 ? 3600000 : 40 * 86400000)).toISOString(),
       outcomes:
         i === 1
           ? [
@@ -158,6 +158,15 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   await expect(list.getByRole('button', { name: /Bitcoin/ })).toContainText('3 venues');
   await expect(list.getByRole('button', { name: /Fed/ })).toContainText('Leader · 2 venues');
   await checkLayout('predictions');
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.getByLabel('Time remaining')).toHaveValue('1');
+  await expect(list.getByRole('button')).toHaveCount(5);
+  await expect(list.getByText(/Bitcoin/)).toHaveCount(0);
+  await checkLayout('discover');
+  await page.getByLabel('Time remaining').selectOption('0');
+  await expect(list.getByRole('button')).toHaveCount(6);
+  await page.getByRole('button', { name: 'All markets' }).click();
+  await expect(page.getByTestId('prediction-balance')).toBeVisible();
   await page.getByRole('button', { name: /venue balances/ }).click();
   await expect(page.getByTestId('venue-balance-hyperliquid')).toContainText('Add funds');
   await page.getByRole('tab', { name: 'Positions' }).click();
