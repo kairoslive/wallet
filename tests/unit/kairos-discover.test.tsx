@@ -1,10 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CatalogQuery } from '../../src/core/predictions/discover';
 import { RouterProvider, useRoute } from '../../src/ui/lib/router';
 import { PredictDiscover, PredictDiscoverEvent, PredictDiscoverMarket } from '../../src/ui/pages/PredictDiscover';
 import { PredictMarket } from '../../src/ui/pages/PredictMarket';
-import { catalogEvent, catalogPage, matchedMarket } from '../helpers/kairos-catalog';
+import { catalogEvent, matchedMarket } from '../helpers/kairos-catalog';
 
 const { api } = vi.hoisted(() => ({
   api: {
@@ -50,17 +49,7 @@ function Routes() {
   }
 }
 
-it('filters and pages matched events, then opens the selected canonical side in the wallet trade panel', async () => {
-  api.predictionCatalog.mockImplementation(async ({ cursor }: CatalogQuery) =>
-    cursor
-      ? {
-          ...catalogPage,
-          next_cursor: null,
-          has_more: false,
-          events: [catalogEvent, { ...catalogEvent, id: 'another-event', title: 'Celtics vs. Nuggets' }],
-        }
-      : catalogPage,
-  );
+it('still opens a linked event directly and carries the canonical side into the ticket', async () => {
   api.predictionCatalogEvent.mockResolvedValue({ event: catalogEvent });
   api.predictionMatchedMarket.mockResolvedValue({ market: matchedMarket, event: catalogEvent });
   api.predictionMarket.mockResolvedValue({
@@ -86,37 +75,13 @@ it('filters and pages matched events, then opens the selected canonical side in 
     balance: '0',
     venues: { hyperliquid: { ready: true, next: null, balance: '99' } },
   });
-  window.history.replaceState(null, '', '#/predict/discover?view=matched');
+  window.history.replaceState(null, '', `#/predict/discover/event?id=${catalogEvent.id}`);
   render(
     <RouterProvider>
       <Routes />
     </RouterProvider>,
   );
 
-  await screen.findByRole('button', { name: /Warriors vs\. Mavericks/ });
-  fireEvent.change(screen.getByRole('textbox', { name: 'Search matched events' }), { target: { value: 'Warriors' } });
-  await waitFor(() =>
-    expect(api.predictionCatalog).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'Warriors', includeMarkets: false })),
-  );
-  fireEvent.click(screen.getByRole('button', { name: 'Live' }));
-  await waitFor(() => expect(api.predictionCatalog).toHaveBeenLastCalledWith(expect.objectContaining({ statuses: ['live'] })));
-  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-  fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Sports' } });
-  fireEvent.click(await screen.findByRole('switch', { name: 'Ready to trade with this wallet' }));
-  expect(screen.queryByRole('button', { name: 'Kalshi' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Show events' }));
-  await waitFor(() =>
-    expect(api.predictionCatalog).toHaveBeenLastCalledWith(
-      expect.objectContaining({ category: 'Sports', venues: [], executableVenues: ['hyperliquid'] }),
-    ),
-  );
-
-  fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
-  await screen.findByRole('button', { name: /Celtics vs\. Nuggets/ });
-  expect(screen.getAllByTestId('catalog-event-row')).toHaveLength(2);
-  expect(api.predictionCatalog).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'next_page', q: 'Warriors' }));
-
-  fireEvent.click(screen.getByRole('button', { name: /Warriors vs\. Mavericks/ }));
   const contract = await screen.findByRole('button', { name: /Match winner/ });
   expect(contract.textContent).toContain('2 venues · 1 trading');
   expect(contract.textContent).toContain('SOR');
@@ -132,7 +97,7 @@ it('filters and pages matched events, then opens the selected canonical side in 
   );
 });
 
-it('opens with longer markets across topics and keeps short markets and matched events accessible', async () => {
+it('mixes matched and standalone contracts in one feed with time and topic filters', async () => {
   const event = (title: string, category: string, hours: number) => ({
     id: title,
     title,
@@ -146,12 +111,16 @@ it('opens with longer markets across topics and keeps short markets and matched 
     event('Expired', 'world', -1),
     event('Race one', 'sports', 50),
     event('Race two', 'sports', 200),
+    event('Race duplicate', 'sports', 50),
     event('Election', 'politics', 900),
   ];
   api.predictionMarkets.mockImplementation(async ({ venue, category }) =>
     venue === 'polymarket' ? markets.filter((e) => category === 'all' || e.category === category) : [],
   );
-  api.predictionCatalog.mockResolvedValue(catalogPage);
+  api.predictionLinks.mockResolvedValue({
+    'Race one': { id: 'race', listedCount: 2, markets: [] },
+    'Race duplicate': { id: 'race', listedCount: 2, markets: [] },
+  });
   window.history.replaceState(null, '', '#/predict/discover');
   render(
     <RouterProvider>
@@ -161,7 +130,7 @@ it('opens with longer markets across topics and keeps short markets and matched 
   await screen.findByText('Election');
   const rows = () =>
     Array.from(screen.getByTestId('market-list').querySelectorAll('.market-row-title'), (node) => node.textContent);
-  expect(rows()).toEqual(['Race one', 'Election', 'Race two']);
+  await waitFor(() => expect(rows()).toEqual(['Race one', 'Election', 'Race two']));
   const time = screen.getByLabelText('Time remaining');
   fireEvent.change(time, { target: { value: '7' } });
   await waitFor(() => expect(rows()).toEqual(['Race two', 'Election']));
@@ -172,8 +141,8 @@ it('opens with longer markets across topics and keeps short markets and matched 
   expect(screen.queryByText('Expired')).toBeNull();
   fireEvent.change(screen.getByLabelText('Topic'), { target: { value: 'politics' } });
   await waitFor(() => expect(rows()).toEqual(['Election']));
-  fireEvent.click(screen.getByRole('button', { name: 'Matched events' }));
-  await screen.findByRole('textbox', { name: 'Search matched events' });
+  expect(screen.queryByRole('button', { name: 'Matched events' })).toBeNull();
+  expect(api.predictionCatalog).not.toHaveBeenCalled();
 });
 
 it('can page past short contracts without resetting the venue offset', async () => {

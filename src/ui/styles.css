@@ -2076,19 +2076,9 @@ a,
 
 /* ------------------------------------------------------------------ cross-venue Discover */
 
-.catalog-event-row {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  width: 100%;
-  cursor: pointer;
-  text-align: left;
-}
-.catalog-event-row:hover,
 .catalog-market-row:hover {
   background: var(--surface);
 }
-.catalog-event-row > svg,
 .catalog-market-row > svg {
   color: var(--muted);
   flex-shrink: 0;
@@ -2102,51 +2092,6 @@ a,
   flex-shrink: 0;
   padding: 0 20px 8px;
   border-bottom: 1px solid var(--line);
-}
-.catalog-search-row {
-  display: flex;
-  gap: 8px;
-}
-.catalog-filter {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-m);
-  background: var(--bg);
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.catalog-filter.active {
-  color: var(--accent);
-  border-color: var(--accent-soft);
-  background: var(--accent-soft);
-}
-.catalog-controls .chip-row {
-  padding-bottom: 1px;
-}
-.catalog-list {
-  gap: 3px;
-  padding-top: 9px;
-}
-.catalog-list > .btn {
-  margin-top: 8px;
-}
-.catalog-date {
-  margin: 12px 0 5px;
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 600;
-}
-.catalog-event-row {
-  min-height: 66px;
-  padding: 8px 0;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
 }
 .catalog-art {
   display: inline-grid;
@@ -2165,32 +2110,6 @@ a,
   width: 52px;
   height: 52px;
   border-radius: var(--radius-m);
-}
-.catalog-event-info {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  gap: 4px;
-}
-.catalog-event-title {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  font-size: 13px;
-  line-height: 1.35;
-  font-weight: 600;
-}
-.catalog-event-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  font-size: 11px;
-  color: var(--muted);
-}
-.catalog-event-meta > :not(:first-child)::before {
-  content: '·';
-  margin: 0 4px;
 }
 .catalog-status {
   display: inline-flex;
@@ -2221,19 +2140,6 @@ a,
 }
 .catalog-error {
   align-items: flex-start;
-}
-.catalog-field-label {
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 600;
-}
-.catalog-ready-filter {
-  justify-content: space-between;
-  font-size: 13px;
-  font-weight: 550;
-}
-.catalog-filter-actions > :last-child {
-  flex: 1;
 }
 .catalog-detail {
   gap: 13px;
@@ -3020,9 +2926,7 @@ h3 {
   text-transform: uppercase;
   font-size: 10px;
 }
-.section-label,
-.catalog-date,
-.catalog-field-label {
+.section-label {
   font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 450;
@@ -3107,11 +3011,6 @@ h3 {
 .market-thumb-letter,
 .catalog-named-outcome {
   color: var(--ink);
-  background: var(--surface-2);
-}
-.catalog-filter.active {
-  color: var(--ink);
-  border-color: var(--line-strong);
   background: var(--surface-2);
 }
 .venue-row .venue-action {

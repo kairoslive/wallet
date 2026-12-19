@@ -401,10 +401,6 @@
   }
 }
 
-.discovery-mode {
-  margin: 0 var(--gutter) 10px;
-  flex-shrink: 0;
-}
 .discovery-options {
   display: grid;
   grid-template-columns: 1fr 1fr auto;
