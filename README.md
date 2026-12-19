@@ -73,21 +73,27 @@ Pin the extension from the puzzle-piece menu for one-click access.
 ## Development
 
 ```bash
-pnpm dev          # rebuild on change; open popups show a Reload banner until the extension restarts
+pnpm dev          # watch the regular wallet in dist/
+pnpm dev:staging  # watch the staging wallet in dist-staging/
 pnpm typecheck    # TypeScript
 pnpm lint         # ESLint
 pnpm format       # Prettier
 pnpm check        # typecheck + lint + format check + unit/integration tests
 ```
 
-`pnpm build` bundles four entry points into `dist/`:
+Start the watcher, then load its folder once in `chrome://extensions` (or reload your existing unpacked extension). Keep the command running. Saving UI code or CSS refreshes open wallet views, including the side panel, on the same route. This resets unsaved form inputs. Use a test profile with no real funds.
 
-| Output                | Source           | Runs in                                                                    |
-| --------------------- | ---------------- | -------------------------------------------------------------------------- |
-| `background.js`       | `src/background` | MV3 service worker. Holds keys while unlocked, signs, and talks to chains. |
-| `popup.html` + assets | `src/ui`         | Toolbar popup (360×600), full-tab view and approval windows.               |
-| `content.js`          | `src/content`    | Isolated world. Relays page ↔ background messages.                         |
-| `inpage.js`           | `src/inpage`     | Page main world. `window.ethereum`, EIP-6963 and Wallet Standard.          |
+Background, content and in-page scripts rebuild on save. Click **Reload** in `chrome://extensions` to activate them and refresh affected websites. Restart the watcher for manifest, public asset or build configuration changes.
+
+`pnpm build` bundles the following entry points into `dist/`:
+
+| Output                    | Source           | Runs in                                                                    |
+| ------------------------- | ---------------- | -------------------------------------------------------------------------- |
+| `background.js`           | `src/background` | MV3 service worker. Holds keys while unlocked, signs, and talks to chains. |
+| `popup.html` + assets     | `src/ui`         | Toolbar popup (360×600), full-tab view and approval windows.               |
+| `sidepanel.html` + assets | `src/ui`         | Resizable wallet beside the active browser tab.                            |
+| `content.js`              | `src/content`    | Isolated world. Relays page ↔ background messages.                         |
+| `inpage.js`               | `src/inpage`     | Page main world. `window.ethereum`, EIP-6963 and Wallet Standard.          |
 
 ## Testing
 

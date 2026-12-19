@@ -49,10 +49,27 @@ const entries = [
 
 if (watch) {
   for (const e of entries) await (await context({ ...common, ...e })).watch();
+  let revision;
   await viteBuild({
+    plugins: [
+      {
+        name: 'wallet-ui-reload',
+        buildStart() {
+          revision = Date.now().toString(36);
+        },
+        transformIndexHtml() {
+          return [{ tag: 'meta', attrs: { name: 'wallet-revision', content: revision } }];
+        },
+        writeBundle() {
+          // Publish only after the HTML and all hashed assets have been written.
+          writeFileSync(resolve(dist, 'ui-revision.txt'), revision);
+          console.log(`Wallet UI rebuilt in ${dist}`);
+        },
+      },
+    ],
     root,
     configFile: resolve(root, 'vite.config.ts'),
-    define: flags,
+    define: { ...flags, __WATCH_UI__: true },
     build: { copyPublicDir: false, outDir: dist, watch: {}, minify: false },
   });
 } else {
@@ -60,7 +77,7 @@ if (watch) {
   await viteBuild({
     root,
     configFile: resolve(root, 'vite.config.ts'),
-    define: flags,
+    define: { ...flags, __WATCH_UI__: false },
     build: { copyPublicDir: false, outDir: dist },
     logLevel: 'warn',
   });
