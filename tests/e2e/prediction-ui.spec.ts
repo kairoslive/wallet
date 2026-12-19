@@ -52,6 +52,11 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
           };
         case 'predictionRecoveryState':
           return { next: 'none' };
+        case 'predictionSubcategories':
+          return ['NBA', 'NFL', 'Football', 'Soccer', 'NHL', 'UFC', 'MLB', 'Cricket', 'Golf'].map((name) => ({
+            name,
+            slug: name.toLowerCase(),
+          }));
         case 'predictionMarkets':
           return args[0].venue !== 'polymarket' ? [] : args[0].category === 'crypto' ? [events[0], events[3]] : events;
         case 'predictionLinks':
@@ -159,11 +164,26 @@ test('scan predictions, compare outcomes and prepare a limit order', async ({ co
   await expect(list.getByRole('button', { name: /Fed/ })).toContainText('Leader · 2 venues');
   await checkLayout('predictions');
   await page.getByRole('button', { name: 'Discover', exact: true }).click();
-  await expect(page.getByLabel('Time remaining')).toHaveValue('1');
+  await expect(page.getByRole('button', { name: '24h+', pressed: true })).toBeVisible();
+  await expect(page.getByRole('combobox')).toHaveCount(0);
+  const panel = await context.newPage();
+  await panel.goto(page.url().replace('popup.html', 'sidepanel.html'));
+  await expect(panel.getByRole('button', { name: 'Weather' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Sports', exact: true }).click();
+  await panel.getByRole('button', { name: 'NBA', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'NBA', pressed: true })).toBeVisible();
+  for (const width of [320, 520]) {
+    await panel.setViewportSize({ width, height: 600 });
+    await panel.evaluate(() => document.fonts.ready);
+    expect(await panel.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    await expect(panel.getByRole('button', { name: 'Search markets' })).toBeInViewport();
+    if (process.env.SHOTS_DIR) await panel.screenshot({ path: process.env.SHOTS_DIR + '/discover-' + width + '.png' });
+  }
+  await panel.close();
   await expect(list.getByRole('button')).toHaveCount(5);
   await expect(list.getByText(/Bitcoin/)).toHaveCount(0);
   await checkLayout('discover');
-  await page.getByLabel('Time remaining').selectOption('0');
+  await page.getByRole('button', { name: 'Any time' }).click();
   await expect(list.getByRole('button')).toHaveCount(6);
   await page.getByRole('button', { name: 'All markets' }).click();
   await expect(page.getByTestId('prediction-balance')).toBeVisible();

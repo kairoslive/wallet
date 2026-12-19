@@ -401,17 +401,95 @@
   }
 }
 
-.discovery-options {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 6px;
+.catalog-controls {
+  container-type: inline-size;
+}
+.discovery-topics,
+.discovery-options,
+.discovery-time {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.discovery-topics {
+  flex-wrap: wrap;
+}
+.discovery-topics button,
+.discovery-time button {
+  flex: 1 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  height: 29px;
+  padding: 0 7px;
+  border-radius: var(--radius-m);
+}
+.discovery-topics button {
+  background: var(--surface);
+  flex-basis: 16%;
+  padding-inline: 4px;
+}
+@container (min-width: 460px) {
+  .discovery-topics button {
+    flex-basis: auto;
+  }
+}
+.discovery-topics button:hover,
+.discovery-time button:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+.discovery-topics button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--on-accent);
+}
+.discovery-time {
+  flex: 1;
+  color: var(--muted);
+  gap: 2px;
+}
+.discovery-time button {
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+.discovery-time button[aria-pressed='true'] {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.discovery-subtopics {
+  display: flex;
+  min-width: 0;
   align-items: center;
 }
-.discovery-options select {
-  min-width: 0;
-  height: 34px;
+.discovery-subtopics > .icon-btn {
+  width: 22px;
+  height: 26px;
+  flex: none;
+}
+.discovery-subtopics > button:first-child svg {
+  transform: rotate(180deg);
+}
+.discovery-subtopics .chip-row {
+  flex: 1;
+  padding: 0;
+  gap: 12px;
+}
+.discovery-subtopics .chip-row button {
+  flex: none;
+  background: none;
+  color: var(--ink-2);
   font-size: 12px;
-  padding: 0 6px;
+  height: 27px;
+  border: 0;
+  padding: 0 1px;
+  cursor: pointer;
+}
+.discovery-subtopics .chip-row button:is(:hover, [aria-pressed='true']) {
+  color: var(--ink);
+  box-shadow: inset 0 -2px var(--ink);
 }
 .discovery-feed {
   padding-top: 12px;

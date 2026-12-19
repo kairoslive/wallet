@@ -1224,7 +1224,7 @@ const ALL_PAGE = 15;
  */
 async function marketPage(
   filter: VenueFilter,
-  q: { category: Category; search: string },
+  q: { category: Category; subcategory?: string; expirationAfter?: string },
   loaded: PredictionEvent[],
   discovery = false,
 ): Promise<{ events: PredictionEvent[]; exhausted: Venue[] }> {
@@ -1325,8 +1325,20 @@ function discoveryRows(events: ListEvent[], days: number) {
   return rounds.flat();
 }
 
-export function MarketResults({ venue, category, days }: { venue: VenueFilter; category: Category; days?: number }) {
-  const cacheKey = `${venue}|${category}|${days === undefined ? 'markets' : 'discover'}`;
+export function MarketResults({
+  venue,
+  category,
+  days,
+  subcategory,
+}: {
+  venue: VenueFilter;
+  category: Category;
+  days?: number;
+  subcategory?: string;
+}) {
+  // Keep the same cutoff across pages. Discover remounts the list when its filters change.
+  const [expirationAfter] = useState(() => (days ? new Date(Date.now() + days * 86_400_000).toISOString() : undefined));
+  const cacheKey = `${venue}|${category}|${days ?? 'markets'}|${subcategory ?? ''}`;
   const raw = useRef<PredictionEvent[]>([]);
   const discovery = days !== undefined;
   const [events, setEvents] = useState<ListEvent[] | undefined>(() => listCache.get(cacheKey));
@@ -1337,7 +1349,7 @@ export function MarketResults({ venue, category, days }: { venue: VenueFilter; c
 
   useEffect(() => {
     let stale = false;
-    marketPage(venue, { category, search: '' }, [], discovery)
+    marketPage(venue, { category, subcategory, expirationAfter }, [], discovery)
       .then(async (page) => {
         if (stale) return;
         raw.current = page.events;
@@ -1353,13 +1365,13 @@ export function MarketResults({ venue, category, days }: { venue: VenueFilter; c
     return () => {
       stale = true;
     };
-  }, [venue, category, cacheKey, discovery]);
+  }, [venue, category, cacheKey, discovery, subcategory, expirationAfter]);
 
   const more = async () => {
     setLoadingMore(true);
     setError(undefined);
     try {
-      const page = await marketPage(venue, { category, search: '' }, raw.current, discovery);
+      const page = await marketPage(venue, { category, subcategory, expirationAfter }, raw.current, discovery);
       raw.current = [...raw.current, ...page.events];
       cacheEvents(page.events);
       const links = await withLinks(page.events);

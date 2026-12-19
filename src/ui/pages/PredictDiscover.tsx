@@ -1,5 +1,5 @@
 import { ContractVenues, venueHint } from '../components/ContractVenues';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CatalogEvent, CatalogSide, CatalogStatus, CatalogVenue, MatchedMarket } from '../../core/predictions/discover';
 import { catalogTradeTarget } from '../../core/predictions/discover';
 import { STAGING_BUILD } from '../../shared/build';
@@ -11,13 +11,19 @@ import { prefetchMarket } from '../lib/predictQueries';
 import { prefetch, useQuery } from '../lib/query';
 import { back, navigate, useRoute } from '../lib/router';
 import { useWallet } from '../lib/store';
-import { CATEGORIES as TOPICS } from '../../core/predictions/client';
+import { CATEGORIES as TOPICS, type Subcategory } from '../../core/predictions/client';
 import { cents, ListSkeleton, MarketResults } from './Predict';
 
 const DISCOVER = '/predict/discover';
 const EVENT = `${DISCOVER}/event`;
 const MARKET = `${DISCOVER}/market`;
 const TTL = 60_000;
+const TIME_FILTERS = [
+  { days: 1, label: '24h+' },
+  { days: 7, label: '7d+' },
+  { days: 30, label: '30d+' },
+  { days: 0, label: 'Any time' },
+];
 const STATUS_LABEL: Record<CatalogStatus, string> = {
   live: 'Live',
   upcoming: 'Upcoming',
@@ -64,13 +70,55 @@ function VenueBadges({ venues }: { venues: CatalogVenue[] }) {
   return <div className="small muted catalog-venues">Listed on {venueCount(new Set(venues).size)}</div>;
 }
 
+function Subtopics({ items, selected, choose }: { items: Subcategory[]; selected?: string; choose: (slug?: string) => void }) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const button = row.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+    button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [selected]);
+  const scroll = (direction: number) => {
+    if (row.current) row.current.scrollBy({ left: direction * row.current.clientWidth * 0.8, behavior: 'smooth' });
+  };
+  return (
+    <div className="discovery-subtopics">
+      <button className="icon-btn" aria-label="Previous subcategories" onClick={() => scroll(-1)}>
+        <Icon name="chevronRight" size={14} />
+      </button>
+      <div className="chip-row" role="group" aria-label="Subcategories" ref={row}>
+        <button aria-pressed={!selected} onClick={() => choose()}>
+          All
+        </button>
+        {items.map(({ slug, name }) => (
+          <button key={slug} aria-pressed={selected === slug} onClick={() => choose(slug)}>
+            {name}
+          </button>
+        ))}
+      </div>
+      <button className="icon-btn" aria-label="More subcategories" onClick={() => scroll(1)}>
+        <Icon name="chevronRight" size={14} />
+      </button>
+    </div>
+  );
+}
+
 export function PredictDiscover() {
   const { state: wallet } = useWallet();
   const route = useRoute();
   const enabled = wallet.settings.apis.kairosEnabled;
   const topic = TOPICS.find((t) => t === route.query.get('topic')) ?? 'all';
-  const days = [0, 1, 7, 30].find((d) => String(d) === route.query.get('days')) ?? 1;
-  const explore = (nextTopic: string, nextDays: number) => navigate(DISCOVER, { topic: nextTopic, days: String(nextDays) }, true);
+  const days = TIME_FILTERS.find((filter) => String(filter.days) === route.query.get('days'))?.days ?? 1;
+  const {
+    data: items,
+    error,
+    reload,
+  } = useQuery(
+    enabled && topic !== 'all' ? `p/subcategories/${wallet.settings.apis.kairosDataUrl}/${topic}` : undefined,
+    () => api.predictionSubcategories(topic),
+    { ttl: 300_000 },
+  );
+  const subcategory = items?.find((item) => item.slug === route.query.get('subcategory'))?.slug;
+  const explore = (nextTopic: string, nextDays: number, slug?: string) =>
+    navigate(DISCOVER, { topic: nextTopic, days: String(nextDays), subcategory: slug }, true);
   return (
     <Screen className="predictions">
       <TopBar
@@ -93,32 +141,40 @@ export function PredictDiscover() {
       ) : (
         <>
           <div className="catalog-controls">
+            <div className="discovery-topics" role="group" aria-label="Topic">
+              {TOPICS.map((t) => (
+                <button key={t} aria-pressed={topic === t} onClick={() => explore(t, days)}>
+                  {t === 'all' ? 'All' : categoryLabel(t)}
+                </button>
+              ))}
+            </div>
+            {items?.length ? (
+              <Subtopics key={topic} items={items} selected={subcategory} choose={(slug) => explore(topic, days, slug)} />
+            ) : error ? (
+              <button className="link-btn" onClick={() => void reload()}>
+                Retry subcategories
+              </button>
+            ) : null}
             <div className="discovery-options">
-              <select className="input" aria-label="Topic" value={topic} onChange={(e) => explore(e.target.value, days)}>
-                {TOPICS.map((t) => (
-                  <option key={t} value={t}>
-                    {t === 'all' ? 'All topics' : categoryLabel(t)}
-                  </option>
+              <div className="discovery-time" role="group" aria-label="Time remaining">
+                <Icon name="clock" size={14} />
+                {TIME_FILTERS.map((filter) => (
+                  <button
+                    key={filter.days}
+                    aria-pressed={days === filter.days}
+                    onClick={() => explore(topic, filter.days, subcategory)}
+                  >
+                    {filter.label}
+                  </button>
                 ))}
-              </select>
-              <select
-                className="input"
-                aria-label="Time remaining"
-                value={days}
-                onChange={(e) => explore(topic, Number(e.target.value))}
-              >
-                <option value={1}>24h+ left</option>
-                <option value={7}>7 days+ left</option>
-                <option value={30}>30 days+ left</option>
-                <option value={0}>Any time</option>
-              </select>
+              </div>
               <button className="icon-btn" aria-label="Search markets" onClick={() => navigate('/predict/search')}>
                 <Icon name="search" size={16} />
               </button>
             </div>
           </div>
-          <div key={topic} className="screen-body discovery-feed">
-            <MarketResults venue="all" category={topic} days={days} />
+          <div key={`${topic}|${subcategory ?? ''}|${days}`} className="screen-body discovery-feed">
+            <MarketResults venue="all" category={topic} days={days} subcategory={subcategory} />
           </div>
         </>
       )}

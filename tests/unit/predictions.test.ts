@@ -5,6 +5,7 @@ import { MemoryStore } from '../../src/core/storage';
 import { verifyLoginRequest, verifySigningRequest, type VerifyContext } from '../../src/core/predictions/verify';
 import {
   discoverMarkets,
+  discoverSubcategories,
   getMarket,
   getPositions,
   getOrders,
@@ -250,6 +251,24 @@ function router(routes: Record<string, (init?: RequestInit) => unknown>) {
 }
 
 describe('Kairos client', () => {
+  it('loads subcategories and sends the chosen slug and time cutoff to discovery', async () => {
+    const tags = [{ name: 'NBA', slug: 'nba' }];
+    const { fetchFn, calls } = router({
+      'api/markets/discover/v2/subcategories': () => ({ subcategories: tags }),
+      'api/markets/discover/v2': () => ({ markets: [] }),
+    });
+    expect(await discoverSubcategories(CFG, 'all', fetchFn)).toEqual([]);
+    expect(await discoverSubcategories(CFG, 'sports', fetchFn)).toEqual(tags);
+    expect(new URL(calls[0].url).searchParams.get('category')).toBe('sports');
+    const expirationAfter = '2027-01-01T00:00:00.000Z';
+    await discoverMarkets(CFG, { category: 'sports', subcategory: 'nba', expirationAfter }, fetchFn);
+    expect(Object.fromEntries(new URL(calls[1].url).searchParams)).toMatchObject({
+      category: 'sports',
+      subcategory: 'nba',
+      expiration_after: expirationAfter,
+    });
+  });
+
   it('maps discover results into events with outcomes', async () => {
     const { fetchFn, calls } = router({
       'api/markets/discover/v2': () => ({

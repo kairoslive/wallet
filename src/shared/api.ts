@@ -46,6 +46,7 @@ export const WALLET_METHODS = [
   'getQuote',
   'executeQuote',
   'getBridgeStatus',
+  'predictionSubcategories',
   'predictionMarkets',
   'predictionCatalog',
   'predictionCatalogEvent',

@@ -1750,6 +1750,10 @@ export class WalletService {
     return acct as Account & { evmAddress: string };
   }
 
+  async predictionSubcategories(category: kairos.Category) {
+    return kairos.discoverSubcategories(await this.kairosConfig(), category, this.fetchFn);
+  }
+
   async predictionMarkets(query: kairos.DiscoverQuery = {}): Promise<PredictionEvent[]> {
     return kairos.discoverMarkets(await this.kairosConfig(), query, this.fetchFn);
   }

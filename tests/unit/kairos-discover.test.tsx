@@ -7,6 +7,7 @@ import { catalogEvent, matchedMarket } from '../helpers/kairos-catalog';
 
 const { api } = vi.hoisted(() => ({
   api: {
+    predictionSubcategories: vi.fn(async () => [{ name: 'Elections', slug: 'elections' }]),
     predictionMarkets: vi.fn(),
     predictionLinks: vi.fn(async () => ({})),
     predictionCatalog: vi.fn(),
@@ -131,16 +132,34 @@ it('mixes matched and standalone contracts in one feed with time and topic filte
   const rows = () =>
     Array.from(screen.getByTestId('market-list').querySelectorAll('.market-row-title'), (node) => node.textContent);
   await waitFor(() => expect(rows()).toEqual(['Race one', 'Election', 'Race two']));
-  const time = screen.getByLabelText('Time remaining');
-  fireEvent.change(time, { target: { value: '7' } });
+  expect(screen.getByRole('button', { name: '24h+', pressed: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '7d+' }));
   await waitFor(() => expect(rows()).toEqual(['Race two', 'Election']));
-  fireEvent.change(time, { target: { value: '30' } });
+  fireEvent.click(screen.getByRole('button', { name: '30d+' }));
   await waitFor(() => expect(rows()).toEqual(['Election']));
-  fireEvent.change(time, { target: { value: '0' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Any time' }));
   await screen.findByText('Next five minutes');
   expect(screen.queryByText('Expired')).toBeNull();
-  fireEvent.change(screen.getByLabelText('Topic'), { target: { value: 'politics' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Politics' }));
   await waitFor(() => expect(rows()).toEqual(['Election']));
+  fireEvent.click(await screen.findByRole('button', { name: 'Elections' }));
+  await waitFor(() =>
+    expect(api.predictionMarkets).toHaveBeenLastCalledWith(
+      expect.objectContaining({ category: 'politics', subcategory: 'elections' }),
+    ),
+  );
+  fireEvent.click(screen.getByRole('button', { name: '7d+' }));
+  await waitFor(() =>
+    expect(api.predictionMarkets).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subcategory: 'elections', expirationAfter: expect.any(String) }),
+    ),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Sports' }));
+  await waitFor(() =>
+    expect(api.predictionMarkets).toHaveBeenLastCalledWith(
+      expect.objectContaining({ category: 'sports', subcategory: undefined }),
+    ),
+  );
   expect(screen.queryByRole('button', { name: 'Matched events' })).toBeNull();
   expect(api.predictionCatalog).not.toHaveBeenCalled();
 });

@@ -61,7 +61,26 @@ interface DiscoverMarket {
 export const CATEGORIES = ['all', 'politics', 'crypto', 'sports', 'finance', 'tech', 'world', 'culture', 'weather'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
+export interface Subcategory {
+  slug: string;
+  name: string;
+}
+
+export async function discoverSubcategories(cfg: KairosConfig, category: Category, fetchFn?: Fetch): Promise<Subcategory[]> {
+  if (category === 'all') return [];
+  const res = await getJson<{ subcategories: Subcategory[] }>(
+    joinUrl(cfg.dataUrl, `api/markets/discover/v2/subcategories?${qs({ category })}`),
+    {},
+    fetchFn,
+  );
+  return (res.subcategories ?? []).filter(
+    (item) => typeof item.slug === 'string' && item.slug && typeof item.name === 'string' && item.name,
+  );
+}
+
 export interface DiscoverQuery {
+  subcategory?: string;
+  expirationAfter?: string;
   venue?: Venue;
   category?: Category;
   search?: string;
@@ -79,6 +98,8 @@ export async function discoverMarkets(cfg: KairosConfig, q: DiscoverQuery, fetch
       `api/markets/discover/v2?${qs({
         provider: venue,
         category: q.category && q.category !== 'all' ? q.category : undefined,
+        subcategory: q.subcategory,
+        expiration_after: q.expirationAfter,
         search: q.search?.trim() || undefined,
         sort_by: q.sort ?? 'volume_24h',
         sort_order: 'desc',
