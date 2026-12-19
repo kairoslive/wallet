@@ -5,7 +5,7 @@ import { publicClient } from '../evm/client';
 import type { EvmNetwork } from '../types';
 import { CTF_ADDRESS, POSITION_MANAGER_ADDRESS, PREDICTFUN_CTFS } from './verify';
 import type { ApiRecord, KairosConfig } from './types';
-import { outcomeToken } from './hyperliquid';
+import { outcomeToken, priceHlListing } from './hyperliquid';
 import { isVenue, marketKey, parseMarketKey, type Venue } from './venues';
 
 /**
@@ -192,17 +192,19 @@ async function lookupVenue(cfg: KairosConfig, venue: Venue, unique: string[], ou
       {},
       fetchFn,
     ).catch(() => ({ markets: [] as DiscoverMarket[] })),
-    getJson<{ marks: { token_id: string; price: number }[] }>(
-      joinUrl(
-        cfg.marketDataUrl,
-        `v1/marks?${new URLSearchParams({
-          provider: venue,
-          pairs: [...metas.values()].flatMap((m) => m.tokens.map((t) => `${markContract(m)}:${t.tokenId}`)).join(','),
-        })}`,
-      ),
-      {},
-      fetchFn,
-    ).catch(() => ({ marks: [] as { token_id: string; price: number }[] })),
+    venue === 'hyperliquid'
+      ? { marks: [] }
+      : getJson<{ marks: { token_id: string; price: number }[] }>(
+          joinUrl(
+            cfg.marketDataUrl,
+            `v1/marks?${new URLSearchParams({
+              provider: venue,
+              pairs: [...metas.values()].flatMap((m) => m.tokens.map((t) => `${markContract(m)}:${t.tokenId}`)).join(','),
+            })}`,
+          ),
+          {},
+          fetchFn,
+        ).catch(() => ({ marks: [] as { token_id: string; price: number }[] })),
   ]);
 
   /** The listing's last price for a market's first outcome, for venues without marks. */
@@ -223,9 +225,10 @@ async function lookupVenue(cfg: KairosConfig, venue: Venue, unique: string[], ou
   const markByToken = new Map((marks.marks ?? []).map((m) => [m.token_id, m.price / 100]));
   for (const meta of metas.values()) {
     for (const t of meta.tokens) t.price = markByToken.get(t.tokenId);
-    // Predict.fun and Hyperliquid have no marks: price a two-outcome market from its listing (first outcome p, second 1 − p).
+    // For a binary listing, the opposite outcome is worth 1 minus the first price.
     const first = listed.get(meta);
-    if (first !== undefined && meta.tokens.length === 2 && meta.tokens.every((t) => t.price === undefined)) {
+    if (venue === 'hyperliquid') priceHlListing(parseMarketKey(meta.marketId).id, meta.tokens, first);
+    else if (first !== undefined && meta.tokens.length === 2 && meta.tokens.every((t) => t.price === undefined)) {
       meta.tokens[0].price = first;
       meta.tokens[1].price = Math.max(0, 1 - first);
     }

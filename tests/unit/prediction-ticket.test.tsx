@@ -29,17 +29,29 @@ vi.mock('../../src/ui/lib/store', () => ({
 }));
 
 let market = 0;
-async function openMarket(linked = false) {
-  const id = `ticket-${++market}`;
+async function openMarket(linked = false, hl = false) {
+  const id = (hl ? 'hyperliquid:' : '') + `ticket-${++market}`;
+  if (hl) {
+    api.predictionStatus.mockResolvedValue({ ready: true, venues: { hyperliquid: { ready: true, balance: '0' } } });
+    api.predictionHoldings.mockResolvedValue({ GB: 16 });
+    mockBooks.mockReturnValue({
+      [id]: {
+        status: 'live',
+        book: {
+          outcomes: [{ name: 'GB', tokenId: '1', asks: [{ price: 0.89334, size: 150 }], bids: [{ price: 0.89309, size: 246 }] }],
+        },
+      },
+    });
+  }
   api.predictionMarket.mockResolvedValue({
     marketId: id,
     conditionId: '0x' + 'a'.repeat(64),
-    venue: 'polymarket',
+    venue: hl ? 'hyperliquid' : 'polymarket',
     title: 'Will it rain in Lisbon tomorrow?',
     status: 'open',
-    tickSize: 0.01,
+    tickSize: hl ? 0.0001 : 0.01,
     tokens: [
-      { tokenId: '1', outcome: 'Yes', price: 0.63 },
+      { tokenId: '1', outcome: hl ? 'GB' : 'Yes', price: 0.63 },
       { tokenId: '2', outcome: 'No', price: 0.37 },
     ],
   });
@@ -346,4 +358,48 @@ it('shows the prepared venue split without expanding terms or using the local on
   fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '6' } });
   expect(screen.queryByRole('group', { name: 'Planned order route' })).toBeNull();
   expect(api.predictionExecuteRoutedBuy).not.toHaveBeenCalled();
+});
+
+it('locks a market buy after an unresolved HL timeout and removes the old approval', async () => {
+  api.predictionPrepareRoutedBuy.mockResolvedValue({ kind: 'wallet' });
+  api.predictionQuoteOrder.mockResolvedValue({
+    id: 'hl',
+    venue: 'hyperliquid',
+    unifiedRequired: true,
+    setupFirst: true,
+    expiresAtMs: Date.now() + 60000,
+  });
+  api.predictionConfirmOrder.mockRejectedValue(new PredictionOrderError('Kairos timed out.', 'ORDER_OUTCOME_UNKNOWN'));
+  await typeLimitBuy(true);
+  fireEvent.change(screen.getByLabelText('Order type'), { target: { value: 'market' } });
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Switch my entire HL account/ }));
+  await waitFor(() => expect(slide().disabled).toBe(false));
+  fireEvent.click(slide());
+  fireEvent.click(slide());
+  expect(await screen.findByText(/Check your orders before trading again/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /Switch my entire HL account/ })).toBeNull();
+  expect(screen.queryByTestId('place-order')).toBeNull();
+  expect(screen.getByRole('button', { name: 'View orders' })).toBeTruthy();
+  expect(api.predictionConfirmOrder).toHaveBeenCalledTimes(1);
+});
+
+it('quotes the exact HL book price for a full limit sell even with coarse metadata', async () => {
+  await openMarket(false, true);
+  fireEvent.click((await screen.findAllByTestId('sell-held'))[0]);
+  fireEvent.change(await screen.findByLabelText('Order type'), { target: { value: 'limit' } });
+  fireEvent.click(screen.getByRole('button', { name: '100%' }));
+  const input = screen.getByLabelText('Limit price (¢)') as HTMLInputElement;
+  expect(input.value).toBe('89.309');
+  fireEvent.click(screen.getByRole('button', { name: /Ask 89.334¢/ }));
+  expect(input.value).toBe('89.334');
+  await waitFor(() =>
+    expect(api.predictionQuoteOrder).toHaveBeenCalledWith(
+      'ticket-test-account',
+      expect.objectContaining({ side: 'sell', size: '16', price: '0.89334' }),
+    ),
+  );
+  expect(screen.getByTestId('order-terms').textContent).toContain('89.334¢');
+  fireEvent.change(input, { target: { value: '89.3345' } });
+  expect(screen.getByText(/Price must be in steps of 0.001¢/)).toBeTruthy();
+  expect(api.predictionConfirmOrder).not.toHaveBeenCalled();
 });

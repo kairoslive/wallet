@@ -173,3 +173,14 @@ export async function submitHyperliquidAction(a: HyperliquidUserAction, signatur
     throw new Error(`Hyperliquid: ${msg}`);
   }
 }
+
+/** HIP-4 marks can have inconsistent scales even within one pair. Use the
+ * matching Discover listing (0–1), keyed by outcome side, never by array order. */
+export function priceHlListing(marketId: string, tokens: { tokenId: string; price?: number }[], price?: number | null) {
+  if (tokens.length !== 2 || typeof price !== 'number' || !(price >= 0 && price <= 1)) return;
+  const first = tokens.find((t) => outcomeToken(t.tokenId) === '#' + marketId + '0');
+  const second = tokens.find((t) => outcomeToken(t.tokenId) === '#' + marketId + '1');
+  if (!first || !second) return;
+  first.price = price;
+  second.price = Number((1 - price).toFixed(10));
+}

@@ -1,3 +1,4 @@
+import { getMarket } from '../../src/core/predictions/client';
 import { describe, expect, it } from 'vitest';
 import {
   confirmedCandidates,
@@ -63,6 +64,46 @@ function fakeFetch() {
 }
 
 describe('lookupMarkets', () => {
+  it('values GB with the matched HL listing despite mis-scaled marks and reversed outcome rows', async () => {
+    const market = {
+      market_id: '71480',
+      condition_id: '',
+      title: 'GB v MIA',
+      status: 'open',
+      outcomes: [
+        { outcome: 'MIA', token_id: '#714801' },
+        { outcome: 'GB', token_id: '#714800' },
+      ],
+    };
+    let listed = true;
+    const fetchFn: typeof fetch = async (url) => {
+      if (String(url).includes('/batch')) return Response.json({ markets: { 71480: market } });
+      if (String(url).includes('/discover/')) return Response.json({ markets: [{ id: listed ? '71480' : '99', price: 0.8916 }] });
+      if (String(url).includes('/marks'))
+        return Response.json({
+          marks: [
+            { token_id: '#714800', price: 8.921 },
+            { token_id: '#714801', price: 10.79 },
+          ],
+        });
+      return Response.json(market);
+    };
+    const id = 'hyperliquid:71480';
+    const metas = await lookupMarkets(CFG, [id], fetchFn);
+    const detail = await getMarket(CFG, id, fetchFn);
+    expect(detail.tokens.map((t) => t.price)).toEqual([0.1084, 0.8916]);
+    const view = toPositionsView(
+      { open: [{ venue: 'hyperliquid', marketId: '71480', tokenId: '+714800', size: 16, avgPrice: 0.8925 }], resolved: [] },
+      metas,
+    );
+    expect(view.positions[0]).toMatchObject({ outcome: 'GB', price: 0.8916, shares: 16 });
+    expect(view.totals.value).toBeCloseTo(14.2656, 6);
+    expect(view.totals.pnl).toBeCloseTo(-0.0144, 6);
+    listed = false;
+    expect((await getMarket(CFG, id, fetchFn)).tokens[0].price).toBeUndefined();
+    expect((await lookupMarkets(CFG, [id], fetchFn)).get(id)?.tokens[1].price).toBeUndefined();
+  });
+
   it('joins market data, discover images and live marks, keyed by every id', async () => {
     const { fetchFn, calls } = fakeFetch();
     const metas = await lookupMarkets(CFG, [COND, COND, ''], fetchFn);

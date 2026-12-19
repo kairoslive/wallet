@@ -141,7 +141,7 @@ import {
   type RouteContext,
   type RouteProgress,
 } from '../predictions/verify';
-import { VENUE_INFO, isVenue, parseMarketKey, type Venue } from '../predictions/venues';
+import { VENUE_INFO, isVenue, orderTick, parseMarketKey, type Venue } from '../predictions/venues';
 import {
   FEE_RAILS,
   FINAL_SETTLEMENT,
@@ -255,7 +255,7 @@ import {
   type RoutedSellRequest,
   type PreparedRoute,
 } from '../predictions/execution';
-import { HttpError } from '../http';
+import { HttpError, RequestTimeoutError } from '../http';
 import type { KVStore } from '../storage';
 import type { Fetch } from '../http';
 import type {
@@ -3839,7 +3839,7 @@ export class WalletService {
   async predictionConfirmOrder(
     accountId: string,
     id: string,
-    shownFee?: EstimatedFee,
+    shownFee?: EstimatedFee | null,
     approveUnified = false,
   ): Promise<OrderConfirmation> {
     const cfg = await this.kairosConfig();
@@ -3852,8 +3852,9 @@ export class WalletService {
       const quote = await this.quoteOrder(accountId, p.market, p.order, p.tokenId, p.staleRetried || reason === 'stale');
       return { kind: 'review', quote, reason };
     };
-    // The screen showed another fee than this quote's: show this one first.
-    if (!sameEstimatedFee(shownFee, p.shownFee)) return { kind: 'review', quote: this.orderQuote(id, p), reason: 'fee-changed' };
+    // Chrome sends an omitted fee as null when the HL approval follows it in the argument array.
+    if (!sameEstimatedFee(shownFee ?? undefined, p.shownFee))
+      return { kind: 'review', quote: this.orderQuote(id, p), reason: 'fee-changed' };
     if (p.expiresAtMs <= Date.now()) {
       try {
         return await requote('expired');
@@ -3901,6 +3902,9 @@ export class WalletService {
         return { kind: 'review', quote: this.orderQuote(id, p), reason: reviewUnified ? 'unified' : 'fee-changed' };
       }
       this.pendingOrders.delete(id);
+      if (p.market.venue === 'hyperliquid' && e instanceof RequestTimeoutError) {
+        throw new PredictionOrderError('Kairos timed out. HL setup or the order may have gone through.', 'ORDER_OUTCOME_UNKNOWN');
+      }
       if (isFeeQuoteStale(e)) {
         // Nothing was placed. Renew the quote once and show it; a second stale answer is the user's call.
         if (p.staleRetried) {
@@ -4549,8 +4553,9 @@ export class WalletService {
     const price = Number(params.price);
     const size = Number(params.size);
     if (!(price > 0 && price < 1)) throw new Error('Price must be between 0 and 1');
-    const ticks = price / market.tickSize;
-    if (Math.abs(ticks - Math.round(ticks)) > 1e-6) throw new Error(`Price must be a multiple of ${market.tickSize}`);
+    const tick = orderTick(market);
+    const ticks = price / tick;
+    if (Math.abs(ticks - Math.round(ticks)) > 1e-6) throw new Error(`Price must be a multiple of ${tick}`);
     if (!(size > 0)) throw new Error('Enter a number of shares');
     let timeInForce = params.timeInForce ?? 'GTC';
     let priceText = String(params.price);

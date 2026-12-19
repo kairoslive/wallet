@@ -8,6 +8,11 @@ export type Venue = 'polymarket' | 'predictfun' | 'hyperliquid';
 
 export const VENUES: Venue[] = ['polymarket', 'predictfun', 'hyperliquid'];
 
+/** HIP-4 books quote five decimal places even when market metadata reports a coarser tick. */
+export function orderTick(market: { venue: Venue; tickSize: number }): number {
+  return market.venue === 'hyperliquid' ? 0.00001 : market.tickSize;
+}
+
 export interface VenueInfo {
   /** What the UI calls the venue: the network it settles on, never the exchange's brand. */
   name: string;

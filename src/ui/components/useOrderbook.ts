@@ -21,6 +21,8 @@ export type FeedStatus = 'connecting' | 'live' | 'waiting' | 'offline';
 const RENDER_MS = 250;
 /** How often to confirm the book with a fresh snapshot. */
 const RECHECK_MS = 20_000;
+const IDLE_MS = 10_000;
+const RESPONSE_MS = 5_000;
 
 /**
  * Streams one market's book from the Kairos `orderbook_slow` feed (anonymous public tier), by book
@@ -41,40 +43,81 @@ export function streamBook(
   let lastFetch = 0;
   let dirty = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  const local = new LocalBook(marketId);
+  let local = new LocalBook(marketId);
+  let waitingSince: number | undefined;
+  let lastSnapshot = 0;
+  let fetchPending = false;
+  const reconnect = () => {
+    if (closed || !ws) return;
+    const old = ws;
+    ws = undefined;
+    dirty = false;
+    onStatus('offline');
+    old.close();
+    reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** retry++, 15_000));
+  };
 
-  // Re-anchor on a fresh snapshot now and then, so a stalled feed can't leave a stale book marked live.
-  const recheck = setInterval(() => resync(), RECHECK_MS);
   const flush = setInterval(() => {
+    if (!ws) return;
+    const now = Date.now();
+    if (waitingSince !== undefined) {
+      if (now - waitingSince >= RESPONSE_MS) reconnect();
+      else if (!fetchPending && local.updatedAt) resync();
+      return;
+    }
+    if (now - local.updatedAt >= IDLE_MS + RESPONSE_MS) {
+      reconnect();
+      return;
+    }
+    if ((!fetchPending && now - local.updatedAt >= IDLE_MS) || now - Math.max(lastSnapshot, lastFetch) >= RECHECK_MS) resync();
     if (dirty && !local.needsResync) {
       dirty = false;
       onBook(local.state());
     }
   }, RENDER_MS);
 
+  const waitForSnapshot = () => {
+    if (waitingSince !== undefined) return;
+    waitingSince = Date.now();
+    local.needsResync = true;
+    dirty = false;
+    onStatus('waiting');
+  };
+
   const resync = () => {
     // Anonymous clients may fetch at most one snapshot per second.
     if (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastFetch < 1100) return;
     lastFetch = Date.now();
+    fetchPending = true;
     ws.send(encodeFetch(marketId, provider));
   };
 
   const connect = () => {
     onStatus('connecting');
-    ws = new WebSocket(url, [PUBLIC_SUBPROTOCOL]);
+    local = new LocalBook(marketId);
+    waitingSince = Date.now();
+    lastFetch = -Infinity;
+    fetchPending = false;
+    const socket = new WebSocket(url, [PUBLIC_SUBPROTOCOL]);
+    ws = socket;
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
-      retry = 0;
-      ws!.send(encodeSubscribe(marketId, provider, ['orderbook_slow']));
+      if (closed || ws !== socket) return;
+      waitingSince = Date.now();
+      socket.send(encodeSubscribe(marketId, provider, ['orderbook_slow']));
     };
     ws.onmessage = (e) => {
-      if (!(e.data instanceof ArrayBuffer)) return;
+      if (closed || ws !== socket || !(e.data instanceof ArrayBuffer)) return;
       const buf = new Uint8Array(e.data);
       const payload = buf.subarray(1);
       switch (buf[0]) {
         case TAG.ORDERBOOK_SNAPSHOT: {
           const snap = decodeSnapshot(payload);
           if (snap.contractId === marketId && local.applySnapshot(snap)) {
+            fetchPending = false;
+            retry = 0;
+            waitingSince = undefined;
+            lastSnapshot = Date.now();
             // The first snapshot renders at once rather than on the next flush: the price appears sooner.
             dirty = false;
             onBook(local.state());
@@ -89,9 +132,13 @@ export function streamBook(
             if (d.contractId && d.contractId !== marketId) continue;
             const r = local.applyDelta(d);
             if (r === 'applied') {
+              fetchPending = false;
               dirty = true;
-              onStatus('live');
-            } else if (r === 'gap') resync();
+            } else if (r === 'gap') {
+              waitForSnapshot();
+              resync();
+              break;
+            }
           }
           break;
         }
@@ -100,15 +147,13 @@ export function streamBook(
           // "fetch_waiting": no usable snapshot yet, but one is on its way (usually within milliseconds),
           // so keep listening rather than asking again. If this answers a periodic re-check, the
           // book we hold can't be confirmed: stop calling it live.
-          if (err.action.startsWith('fetch_waiting')) onStatus('waiting');
+          if (err.action.startsWith('fetch_waiting')) waitForSnapshot();
           break;
         }
       }
     };
     ws.onclose = () => {
-      if (closed) return;
-      onStatus('offline');
-      reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** retry++, 15_000));
+      if (ws === socket) reconnect();
     };
   };
   connect();
@@ -116,7 +161,6 @@ export function streamBook(
   return () => {
     closed = true;
     clearInterval(flush);
-    clearInterval(recheck);
     clearTimeout(reconnectTimer);
     try {
       if (ws?.readyState === WebSocket.OPEN) ws.send(encodeUnsubscribe(marketId, provider));
@@ -142,16 +186,18 @@ export function useOrderbooks(bookKeys: string[]): Record<string, { book?: BookS
   const url = state.settings.apis.kairosStreamUrl;
   const [books, setBooks] = useState<Record<string, { book?: BookState; status: FeedStatus }>>({});
   const streams = useRef(new Map<string, () => void>());
+  const source = useRef(url);
   const wanted = bookKeys.join('|');
 
   useEffect(() => {
     const want = new Set(wanted ? wanted.split('|') : []);
     for (const [k, stop] of streams.current) {
-      if (!want.has(k) || !url) {
+      if (!want.has(k) || source.current !== url) {
         stop();
         streams.current.delete(k);
       }
     }
+    source.current = url;
     if (!url) return;
     for (const k of want) {
       if (streams.current.has(k)) continue;
@@ -163,7 +209,7 @@ export function useOrderbooks(bookKeys: string[]): Record<string, { book?: BookS
           url,
           k,
           (book) => set({ book }),
-          (status) => set({ status }),
+          (status) => set(status === 'live' ? { status } : { status, book: undefined }),
         ),
       );
     }
@@ -179,8 +225,8 @@ export function useOrderbooks(bookKeys: string[]): Record<string, { book?: BookS
 
   return useMemo(() => {
     const out: Record<string, { book?: BookState; status: FeedStatus }> = {};
-    for (const k of bookKeys) out[k] = books[k] ?? { status: 'connecting' };
+    for (const k of bookKeys) out[k] = !url ? { status: 'offline' } : (books[k] ?? { status: 'connecting' });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [books, wanted]);
+  }, [books, wanted, url]);
 }

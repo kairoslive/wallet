@@ -1,4 +1,5 @@
-import { getJson, joinUrl, HttpError, type Fetch } from '../http';
+import { priceHlListing } from './hyperliquid';
+import { getJson, joinUrl, HttpError, RequestTimeoutError, type Fetch } from '../http';
 import type { ComboPosition } from './combos';
 import type {
   Action,
@@ -199,14 +200,17 @@ export async function getMarket(cfg: KairosConfig, key: string, fetchFn?: Fetch)
     fee: feeModel(venue, m),
   };
   // Marks are last-trade prices on a 0–100 scale; never-traded tokens are omitted.
-  const marks = await getJson<{ marks: { token_id: string; price: number }[] }>(
-    joinUrl(
-      cfg.marketDataUrl,
-      `v1/marks?${qs({ provider: venue, pairs: detail.tokens.map((t) => `${detail.conditionId || detail.venueMarketId}:${t.tokenId}`).join(',') })}`,
-    ),
-    {},
-    fetchFn,
-  ).catch(() => ({ marks: [] }));
+  const marks =
+    venue === 'hyperliquid'
+      ? { marks: [] }
+      : await getJson<{ marks: { token_id: string; price: number }[] }>(
+          joinUrl(
+            cfg.marketDataUrl,
+            `v1/marks?${qs({ provider: venue, pairs: detail.tokens.map((t) => `${detail.conditionId || detail.venueMarketId}:${t.tokenId}`).join(',') })}`,
+          ),
+          {},
+          fetchFn,
+        ).catch(() => ({ marks: [] }));
   for (const t of detail.tokens) {
     const mark = marks.marks.find((x) => x.token_id === t.tokenId);
     if (mark) t.price = mark.price / 100;
@@ -225,7 +229,14 @@ export async function getMarket(cfg: KairosConfig, key: string, fetchFn?: Fetch)
       detail.image ??= ev.image ?? undefined;
       if ((ev.outcomes?.length ?? 0) > 1 && ev.title) detail.eventTitle = ev.title;
       const listed = (ev.outcomes ?? []).find((o) => o.id === detail.venueMarketId)?.price ?? ev.price;
-      if (unpriced && typeof listed === 'number' && detail.tokens.length === 2) {
+      if (venue === 'hyperliquid') {
+        const match = ev.outcomes?.find((o) => String(o.id) === detail.venueMarketId);
+        priceHlListing(
+          detail.venueMarketId,
+          detail.tokens,
+          match?.price ?? (!ev.outcomes?.length && String(ev.id) === detail.venueMarketId ? ev.price : undefined),
+        );
+      } else if (unpriced && typeof listed === 'number' && detail.tokens.length === 2) {
         detail.tokens[0].price = listed;
         detail.tokens[1].price = Math.max(0, 1 - listed);
       }
@@ -588,12 +599,38 @@ export function startAction(cfg: KairosConfig, wallet: string, action: Action, f
   return postAction(cfg, 'v3/actions', { wallet, action }, fetchFn, polymarketOnly);
 }
 
-export function readAction(cfg: KairosConfig, id: string, fetchFn?: Fetch, polymarketOnly = false) {
+export function readAction(cfg: KairosConfig, id: string, fetchFn?: Fetch, polymarketOnly = false, timeoutMs?: number) {
   return getJson<Step>(
     joinUrl(cfg.executionUrl, `v3/actions/${encodeURIComponent(id)}`),
     { headers: headers(cfg, false, polymarketOnly) },
     fetchFn,
+    timeoutMs,
   );
+}
+
+// A timed-out reply may already have reached HL. Only read the original action:
+// never replay an answer or continue signing from an ambiguous step.
+async function readTimedOutOrder(
+  cfg: KairosConfig,
+  id: string,
+  opts: RunOptions,
+  timeout: RequestTimeoutError,
+  deadline: number,
+): Promise<Step> {
+  let delay = 0;
+  const stop = Math.min(deadline, Date.now() + 8000);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (Date.now() + delay >= stop) break;
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    const state = await readAction(cfg, id, opts.fetchFn, opts.polymarketOnly, Math.max(1, stop - Date.now())).catch(
+      () => undefined,
+    );
+    if (!state || state.id !== id || state.type !== 'order' || (state.venue && state.venue !== 'hyperliquid')) break;
+    if (state.status === 'failed' || (state.status === 'done' && state.result != null)) return state;
+    if (state.status !== 'working') break;
+    delay = Math.max(opts.pollIntervalMs ?? 2000, (state.holdUntilMs ?? 0) - Date.now());
+  }
+  throw timeout;
 }
 
 /** Starts or resumes an action and drives it to completion, signing each approved step. */
@@ -612,13 +649,14 @@ export async function runAction<R>(cfg: KairosConfig, wallet: string, action: Ac
         throw new ActionFailedError(step);
       case 'needs_signature': {
         opts.onStep?.(step);
-        step = await postAction(
-          cfg,
-          `v3/actions/${encodeURIComponent(step.id)}`,
-          await opts.answer(step),
-          opts.fetchFn,
-          opts.polymarketOnly,
-        );
+        const answer = await opts.answer(step);
+        try {
+          step = await postAction(cfg, `v3/actions/${encodeURIComponent(step.id)}`, answer, opts.fetchFn, opts.polymarketOnly);
+        } catch (error) {
+          if (!(error instanceof RequestTimeoutError) || action.type !== 'order' || !action.market.startsWith('hyperliquid:'))
+            throw error;
+          step = await readTimedOutOrder(cfg, actionId, opts, error, deadline);
+        }
         break;
       }
       case 'working': {

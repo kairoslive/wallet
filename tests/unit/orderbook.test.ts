@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { streamBook } from '../../src/ui/components/useOrderbook';
+import { describe, expect, it, vi } from 'vitest';
 import {
   LocalBook,
   TAG,
@@ -297,4 +298,74 @@ describe('marketLimitPrice', () => {
     expect(marketLimitPrice('sell', { worstPrice: 0.01 }, 0.02, 0.01)).toBe(0.01);
     expect(marketLimitPrice('buy', { worstPrice: 0.705 }, 0.705, 0.001)).toBe(0.707);
   });
+});
+
+it('streams live prices and sizes, suspends on gaps, and replaces a silent connection', () => {
+  vi.useFakeTimers();
+  const sockets: Socket[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    send = vi.fn();
+    close = vi.fn();
+    onopen?: () => void;
+    onmessage?: (e: { data: ArrayBuffer }) => void;
+    constructor() {
+      sockets.push(this);
+    }
+    emit(tag: number, data: Uint8Array | number[]) {
+      this.onmessage?.({ data: Uint8Array.from([tag, ...data]).buffer });
+    }
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  const book = vi.fn();
+  const status = vi.fn();
+  const stop = streamBook('wss://example.test', 'hyperliquid:2589812', book, status);
+  try {
+    const socket = sockets[0];
+    socket.onopen?.();
+    expect(socket.send).toHaveBeenCalledWith(encodeSubscribe('2589812', 'hyperliquid', ['orderbook_slow']));
+    const snapshot = snapshotBytes({ seq: 7, yes: [[[7100, 100]], [[7200, 500]]] });
+    socket.emit(TAG.ORDERBOOK_SNAPSHOT, snapshot);
+    expect(status).toHaveBeenLastCalledWith('live');
+    socket.emit(
+      TAG.ORDERBOOK_DELTA_BATCH,
+      bfield(
+        1,
+        deltaBytes(
+          8,
+          7,
+          [
+            [7100, 0],
+            [7050, 900],
+          ],
+          [[7200, 300]],
+        ),
+      ),
+    );
+    vi.advanceTimersByTime(250);
+    expect(book.mock.lastCall?.[0].outcomes[0]).toMatchObject({
+      bids: [{ price: 0.705, size: 9 }],
+      asks: [{ price: 0.72, size: 3 }],
+    });
+    socket.emit(TAG.ORDERBOOK_DELTA, deltaBytes(10, 7, [], []));
+    expect(status).toHaveBeenLastCalledWith('waiting');
+    expect(socket.send).toHaveBeenLastCalledWith(encodeFetch('2589812', 'hyperliquid'));
+    socket.emit(TAG.ORDERBOOK_SNAPSHOT, snapshotBytes({ seq: 11, yes: [[], [[7300, 500]]] }));
+    expect(status).toHaveBeenLastCalledWith('live');
+    vi.advanceTimersByTime(15000);
+    expect(status).toHaveBeenLastCalledWith('offline');
+    expect(socket.close).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+    socket.emit(TAG.ORDERBOOK_SNAPSHOT, snapshot);
+    expect(status).toHaveBeenLastCalledWith('connecting');
+    sockets[1].onopen?.();
+    sockets[1].emit(TAG.ORDERBOOK_SNAPSHOT, snapshot);
+    expect(status).toHaveBeenLastCalledWith('live');
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

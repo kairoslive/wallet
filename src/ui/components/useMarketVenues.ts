@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { BookState, OutcomeBook } from '../../core/predictions/orderbook';
 import { linkedListing, type LinkedMarket, type MarketLink } from '../../core/predictions/links';
 import type { FeeModel, MarketDetail } from '../../core/predictions/types';
-import type { Venue } from '../../core/predictions/venues';
+import { orderTick, type Venue } from '../../core/predictions/venues';
 import { allInPrice } from '../../core/predictions/router';
 import { api } from '../lib/api';
 import { fetchQuery } from '../lib/query';
@@ -99,7 +99,7 @@ export function useMarketVenues(market: MarketDetail | undefined, link: MarketLi
           tokenId: t.tokenId,
           book: findBook(primaryFeed?.book, t.tokenId, t.outcome),
           feed: primaryFeed?.status ?? 'connecting',
-          tick: market.tickSize,
+          tick: orderTick(market),
           fee: market.fee,
           primary: true,
         },
@@ -120,8 +120,7 @@ export function useMarketVenues(market: MarketDetail | undefined, link: MarketLi
           tokenId,
           book: findBook(f?.book, tokenId, token.outcome),
           feed: f?.status ?? 'connecting',
-          // Hyperliquid prices carry up to 5 decimals.
-          tick: o.venue === 'hyperliquid' ? Math.min(d.tickSize, 0.00001) : d.tickSize,
+          tick: orderTick(d),
           fee: d.fee,
           primary: false,
         });

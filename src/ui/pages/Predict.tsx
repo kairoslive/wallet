@@ -39,6 +39,7 @@ import { ARBITRUM_USDC, HYPERLIQUID_MIN_DEPOSIT, HYPERLIQUID_WITHDRAW_FEE } from
 type Tab = 'markets' | 'positions' | 'orders';
 
 export const pct = (p?: number) => (p === undefined ? '—' : `${Math.round(p * 100)}%`);
+const positionCents = (p?: number) => (p === undefined ? '—' : Number((p * 100).toFixed(3)) + '¢');
 export const cents = (p?: number) => (p === undefined ? '—' : `${(p * 100).toFixed(p * 100 < 1 ? 1 : 0)}¢`);
 
 export function compactUsd(v?: number): string {
@@ -1847,7 +1848,7 @@ function ClosedCard({ p, count }: { count?: number | null; p: PositionView }) {
           <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
             <span className={`outcome-pill ${outcomeTone(p.outcome)}`}>{p.outcome}</span>
             <ContractVenues count={count} />
-            {p.avgPrice !== undefined && <span className="small muted num">Avg {cents(p.avgPrice)}</span>}
+            {p.avgPrice !== undefined && <span className="small muted num">Avg {positionCents(p.avgPrice)}</span>}
           </div>
         </div>
         <div className="end">
@@ -1884,8 +1885,8 @@ function PositionCard({ p, accountId, coverage }: { coverage: Coverage; p: Posit
           </div>
           {p.avgPrice !== undefined && (
             <div className="small muted num" style={{ marginTop: 3 }}>
-              Avg {cents(p.avgPrice)}
-              {p.state === 'open' && p.price !== undefined && ` → now ${cents(p.price)}`}
+              Avg {positionCents(p.avgPrice)}
+              {p.state === 'open' && p.price !== undefined && ` → now ${positionCents(p.price)}`}
             </div>
           )}
         </div>
@@ -2046,7 +2047,7 @@ function OrderCard({ o, busy, onCancel, count }: { count?: number | null; o: Ord
               {o.side === 'buy' ? 'Buy' : 'Sell'} {o.outcome}
             </span>
             <span className="small muted num">
-              {shareCount(o.shares)} @ {cents(o.price)}
+              {shareCount(o.shares)} @ {positionCents(o.price)}
             </span>
             <VenueTag venue={o.venue} />
             <ContractVenues count={count} />
@@ -2070,7 +2071,7 @@ function OrderCard({ o, busy, onCancel, count }: { count?: number | null; o: Ord
               <>
                 <div className="small muted num">
                   {shareCount(o.filled)} of {shareCount(o.shares)} filled
-                  {o.filled > 0 && shownPrice !== undefined && ` · avg ${cents(shownPrice)}`}
+                  {o.filled > 0 && shownPrice !== undefined && ` · avg ${positionCents(shownPrice)}`}
                   {o.filled > 0 && shownPrice !== undefined && ` · ${usd(o.filled * shownPrice)}`}
                 </div>
                 {o.open && (

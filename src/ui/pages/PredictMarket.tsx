@@ -26,7 +26,7 @@ import {
 import { addFees, type EstimatedFee } from '../../core/predictions/fees';
 import { EstimatedFeeRows, FeeBlockedNotice, SorFeeEstimateRows, feeBrief, sorFeeBrief } from '../components/PredictionFees';
 import type { MarketDetail, ResolutionEvent, TimeInForce, TradingStatus } from '../../core/predictions/types';
-import { VENUE_INFO, type Venue } from '../../core/predictions/venues';
+import { VENUE_INFO, orderTick, type Venue } from '../../core/predictions/venues';
 import { describeResolution } from '../../core/predictions/resolution';
 import { api } from '../lib/api';
 import { back, navigate, useRoute } from '../lib/router';
@@ -729,6 +729,7 @@ function SellSize({
 }
 
 const bookCents = (price: number) => String(Number((price * 100).toFixed(6)));
+const orderCents = (price: number) => bookCents(price) + '¢';
 const bookSize = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 
 function LimitBook({ listing, price, onPick }: { listing: SideVenue; price: number; onPick: (value: string) => void }) {
@@ -737,7 +738,14 @@ function LimitBook({ listing, price, onPick }: { listing: SideVenue; price: numb
   if (!book || (!book.bids.length && !book.asks.length)) {
     return (
       <div className="muted small">
-        {venue} · {book ? 'No bids or asks' : listing.feed === 'connecting' ? 'Loading order book…' : 'Order book unavailable'}
+        {venue} ·{' '}
+        {book
+          ? 'No bids or asks'
+          : listing.feed === 'connecting'
+            ? 'Loading order book…'
+            : listing.feed === 'waiting'
+              ? 'Refreshing order book…'
+              : 'Order book offline'}
       </div>
     );
   }
@@ -860,13 +868,14 @@ function TradePanel({
   const sideData = sides.find((s) => s.name === outcome) ?? sides[0];
   const primary = sideData?.venues[0];
   const primaryVs = venueStatus(status, market.venue);
-  const decimals = Math.max(0, Math.round(-Math.log10(market.tickSize)) - 2);
+  const tick = orderTick(market);
+  const decimals = Math.max(0, Math.round(-Math.log10(tick)) - 2);
   const amt = Number(amount);
 
   const skipSeed = useRef(initial.price !== undefined);
   useEffect(() => {
-    if (initial.price !== undefined) setPriceCents((roundToTick(initial.price, market.tickSize) * 100).toFixed(decimals));
-  }, [initial.price, market.tickSize, decimals]);
+    if (initial.price !== undefined) setPriceCents((roundToTick(initial.price, tick) * 100).toFixed(decimals));
+  }, [initial.price, tick, decimals]);
 
   // Seed the limit price from the primary market's quote whenever the outcome or side changes.
   useEffect(() => {
@@ -875,7 +884,7 @@ function TradePanel({
       return;
     }
     const p = side === 'buy' ? primary?.book?.asks[0]?.price : primary?.book?.bids[0]?.price;
-    if (p !== undefined) setPriceCents((roundToTick(p, market.tickSize) * 100).toFixed(decimals));
+    if (p !== undefined) setPriceCents((roundToTick(p, tick) * 100).toFixed(decimals));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outcome, side, kind]);
 
@@ -949,12 +958,12 @@ function TradePanel({
   let problem: string | undefined;
   if (amount && !(amt > 0)) problem = 'Enter an amount';
   else if (kind === 'limit') {
-    if (priceCents && !(limitPrice > 0 && limitPrice < 1)) problem = 'Price must be between 1¢ and 99¢';
-    else if (priceCents && Math.abs(limitPrice / market.tickSize - Math.round(limitPrice / market.tickSize)) > 1e-6)
-      problem = `Price must be in steps of ${market.tickSize * 100}¢`;
+    if (priceCents && !(limitPrice > 0 && limitPrice < 1)) problem = 'Price must be above 0¢ and below 100¢';
+    else if (priceCents && Math.abs(Number(priceCents) / 100 / tick - Math.round(limitPrice / tick)) > 1e-6)
+      problem = `Price must be in steps of ${orderCents(tick)}`;
     else if (side === 'buy' && amt > primaryBalance) problem = `More than you can spend on this market (${usd(primaryBalance)})`;
     else if (side === 'buy' && amt > 0 && limitPrice > 0 && !(limitShares > 0))
-      problem = `At ${cents(limitPrice)} this order fills in lots of ${fmtShares(limitLot)} shares (${usd(limitLot * limitPrice)}). Spend more, or choose "Cancelled".`;
+      problem = `At ${orderCents(limitPrice)} this order fills in lots of ${fmtShares(limitLot)} shares (${usd(limitLot * limitPrice)}). Spend more, or choose "Cancelled".`;
     else if (side === 'sell' && amt > primaryHeld + 1e-9)
       problem =
         primaryHeld > 0 ? `You can sell up to ${fmtShares(primaryHeld)} at a limit here` : `You don't hold ${outcome} here`;
@@ -1097,7 +1106,7 @@ function TradePanel({
             ? {
                 label: side === 'buy' ? `Pays if ${outcome} wins` : 'You receive',
                 value: usd(side === 'buy' ? limitShares : limitShares * limitPrice),
-                sub: `${fmtShares(limitShares)} shares at ${cents(limitPrice)}${side === 'buy' ? ` · cost ${usd(limitShares * limitPrice)}` : ''}`,
+                sub: `${fmtShares(limitShares)} shares at ${orderCents(limitPrice)}${side === 'buy' ? ` · cost ${usd(limitShares * limitPrice)}` : ''}`,
               }
             : undefined;
   const routeTools = side === 'buy' && kind === 'market' && linked && shown && shown.legs.length > 0 && (
@@ -1905,11 +1914,11 @@ function RouteSheet({
         setPhase('review');
         return;
       }
-      setError(msg);
-      setUncertain(
+      const unknown =
         (e instanceof PredictionOrderError && e.code === 'ORDER_OUTCOME_UNKNOWN') ||
-          /outcome unknown|not confirmed|check your orders/i.test(msg),
-      );
+        /outcome unknown|not confirmed|check your orders/i.test(msg);
+      setError(unknown && !/check your orders/i.test(msg) ? msg + ' Check your orders before trading again.' : msg);
+      setUncertain(unknown);
       if (prepared.kind === 'kairos') setExpired(true);
       setPhase('review');
     }
@@ -2149,7 +2158,7 @@ function RouteSheet({
         {prepared && !preparing && !expired && !uncertain && !quoteError && (
           <RoutePreview legs={reviewLegs} side="buy" tools={tools} />
         )}
-        {single && quoted.approval}
+        {single && !uncertain && !error && quoted.approval}
         <HLRouteNotice
           notes={prepared?.kind === 'wallet' ? prepared.notes : route?.notes}
           legs={reviewLegs}
@@ -2187,6 +2196,17 @@ function RouteSheet({
             </Button>
             <Button onClick={() => navigate('/predict', { tab: 'orders' })}>View orders</Button>
           </div>
+        ) : single && (error || quoteError) ? (
+          <Button
+            variant="secondary"
+            block
+            onClick={() => {
+              setError(undefined);
+              quoted.requote();
+            }}
+          >
+            Refresh quote
+          </Button>
         ) : expired || (!preparing && !prepared) ? (
           <Button variant="secondary" block onClick={refresh}>
             Refresh route
@@ -2740,7 +2760,7 @@ function OrderSheet({
                 </div>
                 <div className="small muted">
                   {verb} {fmtShares(size)} {outcome}
-                  {kind === 'limit' && ` at ${cents(frozen[0]?.price)}`}
+                  {kind === 'limit' && ` at ${orderCents(frozen[0].price)}`}
                 </div>
                 <div className="small muted">Status: {done.map((d) => d.status).join(', ')}</div>
               </div>
@@ -2827,7 +2847,7 @@ function OrderSheet({
         <OrderTotal
           label={side === 'buy' ? `Pays if ${outcome} wins` : 'You receive (est.)'}
           value={usd(side === 'buy' ? size : value)}
-          sub={`${fmtShares(size)} shares ${kind === 'limit' ? `at ${cents(frozen[0]?.price)}` : `· avg ${cents(size ? value / size : undefined)}`}`}
+          sub={`${fmtShares(size)} shares ${kind === 'limit' ? `at ${orderCents(frozen[0].price)}` : `· avg ${cents(size ? value / size : undefined)}`}`}
         />
         <div className="receipt">
           {frozen.map((o) => (
@@ -2841,7 +2861,9 @@ function OrderSheet({
                       ? 'Worst price accepted'
                       : 'Lowest price accepted'}
               </span>
-              <span className="num">{frozen.length > 1 ? `${fmtShares(o.size)} @ ${cents(o.price)}` : cents(o.price)}</span>
+              <span className="num">
+                {frozen.length > 1 ? `${fmtShares(o.size)} @ ${orderCents(o.price)}` : orderCents(o.price)}
+              </span>
             </div>
           ))}
           <div className="kv">
@@ -2951,7 +2973,8 @@ function OrderSheet({
           }
         >
           {verb} {fmtShares(size)} {outcome}
-          {frozen.length === 1 && ` ${kind === 'limit' ? 'at' : side === 'buy' ? 'up to' : 'down to'} ${cents(frozen[0].price)}`}
+          {frozen.length === 1 &&
+            ` ${kind === 'limit' ? 'at' : side === 'buy' ? 'up to' : 'down to'} ${orderCents(frozen[0].price)}`}
         </DockTerms>
         {outcomeUnknown ? (
           <div className="dock-actions">

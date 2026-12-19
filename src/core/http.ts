@@ -8,6 +8,8 @@ export class HttpError extends Error {
   }
 }
 
+export class RequestTimeoutError extends Error {}
+
 export type Fetch = typeof fetch;
 
 export async function getJson<T>(url: string, init: RequestInit = {}, fetchFn: Fetch = fetch, timeoutMs = 20_000): Promise<T> {
@@ -38,7 +40,8 @@ export async function getJson<T>(url: string, init: RequestInit = {}, fetchFn: F
     }
     return body as T;
   } catch (e) {
-    if ((e as Error).name === 'AbortError') throw new Error(`Request timed out: ${new URL(url).host}`, { cause: e });
+    if ((e as Error).name === 'AbortError')
+      throw new RequestTimeoutError(`Request timed out: ${new URL(url).host}`, { cause: e });
     throw e;
   } finally {
     clearTimeout(timer);
